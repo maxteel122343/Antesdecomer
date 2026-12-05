@@ -1,0 +1,297 @@
+import React from 'react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Flag,
+  Heart,
+  Home,
+  MessageCircle,
+  Pencil,
+  Share2,
+  Sparkles,
+  Star,
+  ThumbsUp,
+  User
+} from 'lucide-react';
+import type { CommentCategory, FoodComment, FoodPost } from '../types';
+
+interface CommentsModalProps {
+  post: FoodPost;
+  selectedCategory: CommentCategory;
+  onSelectCategory: (cat: CommentCategory) => void;
+  onToggleLike: (comment: FoodComment) => void;
+  onToggleDecisor: (comment: FoodComment) => void;
+  onOpenReply: (comment: FoodComment) => void;
+  onShareComment: (comment: FoodComment) => void;
+  onOpenAiAnalysis: () => void;
+  onNavigateTab: (tab: 'feed' | 'lists' | 'profile') => void;
+  onReport: () => void;
+  onClose: () => void;
+}
+
+export const CommentsModal: React.FC<CommentsModalProps> = ({
+  post,
+  selectedCategory,
+  onSelectCategory,
+  onToggleLike,
+  onToggleDecisor,
+  onOpenReply,
+  onShareComment,
+  onOpenAiAnalysis,
+  onNavigateTab,
+  onReport,
+  onClose
+}) => {
+  const filteredComments = [...post.comments]
+    .filter((c) => c.category === selectedCategory)
+    .sort((a, b) => Number(b.isMarkedDecisor) - Number(a.isMarkedDecisor) || b.decisorCount - a.decisorCount);
+
+  const tabs: { key: CommentCategory; label: string; colorClass: string; barClass: string }[] = [
+    { key: 'critical', label: 'Críticos', colorClass: 'text-red-600', barClass: 'bg-red-600' },
+    { key: 'alert', label: 'Alertas', colorClass: 'text-amber-500', barClass: 'bg-amber-500' },
+    { key: 'positive', label: 'Positivos', colorClass: 'text-green-700', barClass: 'bg-green-700' }
+  ];
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-0 sm:p-4">
+      <div className="flex h-full w-full max-w-[440px] flex-col bg-white shadow-2xl sm:h-[90vh] sm:rounded-3xl sm:overflow-hidden">
+        {/* Top bar */}
+        <header className="flex items-center justify-between px-4 py-3 border-b border-gray-100">
+          <button
+            onClick={onClose}
+            className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-gray-100"
+            aria-label="Voltar"
+          >
+            <ArrowLeft className="h-5 w-5 text-gray-900" />
+          </button>
+          <h2 className="font-display text-lg font-bold text-gray-900">Comentários</h2>
+          <button
+            onClick={onReport}
+            className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-gray-100"
+            aria-label="Reportar"
+          >
+            <Flag className="h-5 w-5 text-gray-800" />
+          </button>
+        </header>
+
+        {/* Underline Tabs */}
+        <div className="grid grid-cols-3 border-b border-gray-200 px-3">
+          {tabs.map((tab) => {
+            const active = tab.key === selectedCategory;
+            return (
+              <button
+                key={tab.key}
+                onClick={() => onSelectCategory(tab.key)}
+                className="flex flex-col items-center pt-2.5"
+              >
+                <span className={`text-sm font-bold ${tab.colorClass}`}>{tab.label}</span>
+                <span
+                  className={`mt-2 h-[3px] w-full rounded-full transition-all ${
+                    active ? tab.barClass : 'bg-transparent'
+                  }`}
+                />
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Comments list */}
+        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4">
+          {filteredComments.length === 0 && (
+            <p className="py-12 text-center text-sm text-gray-500">
+              Nenhum comentário nesta categoria ainda.
+            </p>
+          )}
+          {filteredComments.map((comment) => {
+            const dotColor =
+              comment.category === 'critical'
+                ? 'bg-red-600'
+                : comment.category === 'alert'
+                ? 'bg-amber-500'
+                : 'bg-green-600';
+
+            return (
+              <div key={comment.id} className="border-b border-gray-100 pb-3.5 last:border-0">
+                <div
+                  className={`rounded-2xl transition-colors ${
+                    comment.isMarkedDecisor
+                      ? 'border border-green-500/70 bg-green-50/75 p-2.5'
+                      : 'p-0.5'
+                  }`}
+                >
+                  {comment.isMarkedDecisor && (
+                    <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-green-700">
+                      <CheckCircle2 className="h-4 w-4 fill-green-600 text-white" />
+                      <span>Marcado como decisivo</span>
+                    </div>
+                  )}
+
+                  <div className="flex items-start gap-3">
+                    <img
+                      src={post.imageUrl}
+                      alt={post.name}
+                      className="h-[72px] w-[72px] shrink-0 rounded-xl object-cover"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white"
+                          style={{ backgroundColor: comment.avatarBg }}
+                        >
+                          {comment.authorInitials}
+                        </span>
+                        <span className="truncate text-xs font-bold text-gray-900">
+                          {comment.authorHandle}
+                        </span>
+                        <span className="text-xs text-gray-400">· {comment.timeAgo}</span>
+                      </div>
+
+                      <p className="mt-1 text-[13px] leading-snug text-gray-800">{comment.text}</p>
+
+                      <div className="mt-2 flex items-center justify-between">
+                        <div className="flex items-center gap-4">
+                          <button
+                            onClick={() => onToggleLike(comment)}
+                            className="flex items-center gap-1 text-xs font-semibold text-gray-700 hover:text-red-600"
+                          >
+                            <Heart
+                              className={`h-4 w-4 ${
+                                comment.isLiked ? 'fill-red-600 text-red-600' : 'text-gray-600'
+                              }`}
+                            />
+                            <span>{comment.likesCount}</span>
+                          </button>
+                          <button
+                            onClick={() => onOpenReply(comment)}
+                            className="flex items-center gap-1 text-xs font-semibold text-gray-700 hover:text-gray-900"
+                          >
+                            <MessageCircle className="h-4 w-4 text-gray-600" />
+                            <span>{comment.replies.length}</span>
+                          </button>
+                        </div>
+                        <span className={`h-2.5 w-2.5 rounded-full ${dotColor}`} />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* "é um decisor?" + Decisor avatars */}
+                <div className="mt-2.5 flex items-center justify-between gap-2">
+                  <button
+                    onClick={() => onToggleDecisor(comment)}
+                    className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                      comment.isMarkedDecisor
+                        ? 'border-green-600 bg-green-50 text-green-800'
+                        : 'border-gray-300 bg-white text-gray-800 hover:bg-gray-50'
+                    }`}
+                  >
+                    <ThumbsUp className="h-3.5 w-3.5" />
+                    <span>é um decisor?</span>
+                    <ThumbsUp className="h-3.5 w-3.5" />
+                  </button>
+
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-bold text-gray-800">Decisor</span>
+                    <div className="flex -space-x-1.5">
+                      {(comment.decisorAvatars.length > 0
+                        ? comment.decisorAvatars
+                        : [
+                            { initials: 'A', bg: '#5C6BC0' },
+                            { initials: 'B', bg: '#00897B' },
+                            { initials: 'C', bg: '#E53935' }
+                          ]
+                      )
+                        .slice(0, 5)
+                        .map((av, idx) => (
+                          <span
+                            key={idx}
+                            className="flex h-5 w-5 items-center justify-center rounded-full border border-white text-[8px] font-bold text-white"
+                            style={{ backgroundColor: av.bg }}
+                          >
+                            {av.initials}
+                          </span>
+                        ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Responder... + Análise IA + Share */}
+                <div className="mt-2 flex items-center gap-2">
+                  <button
+                    onClick={() => onOpenReply(comment)}
+                    className="flex flex-1 items-center justify-between rounded-full border border-gray-200 bg-gray-100 px-3 py-1.5 text-xs text-gray-500 hover:bg-gray-200/70"
+                  >
+                    <span>Responder...</span>
+                    <Pencil className="h-3.5 w-3.5 text-gray-600" />
+                  </button>
+                  <button
+                    onClick={onOpenAiAnalysis}
+                    className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold text-gray-900 hover:bg-gray-100"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>Análise IA</span>
+                  </button>
+                  <button
+                    onClick={() => onShareComment(comment)}
+                    className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-gray-100"
+                    aria-label="Compartilhar"
+                  >
+                    <Share2 className="h-4 w-4 text-gray-700" />
+                  </button>
+                </div>
+
+                {comment.replies.length > 0 && (
+                  <div className="mt-2 ml-3 space-y-1 rounded-xl border border-gray-200 bg-gray-50 p-2">
+                    {comment.replies.map((r) => (
+                      <p key={r.id} className="text-xs text-gray-700">
+                        <span className="font-semibold text-gray-900">{r.authorName}:</span> {r.text}
+                      </p>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Bottom Navigation Bar */}
+        <nav className="grid grid-cols-4 border-t border-gray-200 bg-white py-2">
+          <button
+            onClick={() => {
+              onClose();
+              onNavigateTab('feed');
+            }}
+            className="flex flex-col items-center gap-0.5 text-[11px] font-medium text-gray-500 hover:text-gray-900"
+          >
+            <Home className="h-5 w-5" />
+            <span>Feed</span>
+          </button>
+          <button className="flex flex-col items-center gap-0.5 text-[11px] font-bold text-red-600">
+            <MessageCircle className="h-5 w-5 fill-red-600 text-red-600" />
+            <span>Comentários</span>
+          </button>
+          <button
+            onClick={() => {
+              onClose();
+              onNavigateTab('lists');
+            }}
+            className="flex flex-col items-center gap-0.5 text-[11px] font-medium text-gray-500 hover:text-gray-900"
+          >
+            <Star className="h-5 w-5" />
+            <span>Avaliações</span>
+          </button>
+          <button
+            onClick={() => {
+              onClose();
+              onNavigateTab('profile');
+            }}
+            className="flex flex-col items-center gap-0.5 text-[11px] font-medium text-gray-500 hover:text-gray-900"
+          >
+            <User className="h-5 w-5" />
+            <span>Perfil</span>
+          </button>
+        </nav>
+      </div>
+    </div>
+  );
+};

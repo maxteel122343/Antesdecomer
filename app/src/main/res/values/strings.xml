@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">Escanear Alimento</string>
+    <string name="tab_critical">Críticos</string>
+    <string name="tab_alerts">Alertas</string>
+    <string name="tab_positives">Positivos</string>
+    <string name="ai_analysis_label">Análise IA</string>
+    <string name="is_decisor_question">é um decisor?</string>
+    <string name="decisor_label">Decisor</string>
+    <string name="reply_hint">Responder...</string>
+    <string name="see_more">ver mais</string>
+    <string name="see_less">ver menos</string>
+    <string name="already_ate">JÁ COMI</string>
+    <string name="leave_comment_hint">Deixe seu comentário...</string>
+    <string name="similar_photos">Fotos similares</string>
+    <string name="decision_prompt">Você consumiria este alimento?\nDecida agora!</string>
+    <string name="good_for_me">BOM PARA MIM</string>
+    <string name="bad_for_me">RUIM PARA MIM</string>
+    <string name="personalize_subtitle">Responda para personalizar suas análises.</string>
+    <string name="cd_back">Voltar</string>
+    <string name="cd_menu">Menu de opções</string>
+    <string name="cd_camera">Escanear novo alimento</string>
+    <string name="cd_food_photo">Foto do alimento em destaque</string>
+    <string name="cd_similar_info">Sobre fotos similares</string>
+    <string name="cd_share">Compartilhar comentário</string>
+    <string name="cd_thumb_up">Marcar como decisor</string>
+    <string name="cd_ai_analysis">Ver análise científica da IA</string>
+    <string name="cd_music_toggle">Alternar música clássica de fundo</string>
+</resources>

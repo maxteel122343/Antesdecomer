@@ -1,0 +1,6 @@
+{
+  "name": "Escanear Alimento",
+  "description": "Aplicativo Android para escanear alimentos com IA, consultar Open Food Facts e USDA, ler avaliações da comunidade e decidir escolhas alimentares.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

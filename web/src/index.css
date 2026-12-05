@@ -1,0 +1,26 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  }
+}
+
+.tiktok-snap-container {
+  scroll-snap-type: y mandatory;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.tiktok-snap-container::-webkit-scrollbar {
+  display: none;
+}
+
+.tiktok-snap-item {
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
