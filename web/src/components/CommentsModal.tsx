@@ -13,7 +13,7 @@ import {
   ThumbsUp,
   User
 } from 'lucide-react';
-import type { CommentCategory, FoodComment, FoodPost } from '../types';
+import type { CommentCategory, CommentReply, FoodComment, FoodPost } from '../types';
 
 interface CommentsModalProps {
   post: FoodPost;
@@ -22,8 +22,9 @@ interface CommentsModalProps {
   onToggleLike: (comment: FoodComment) => void;
   onToggleDecisor: (comment: FoodComment) => void;
   onOpenReply: (comment: FoodComment) => void;
+  onReplyToReply: (parentComment: FoodComment, reply: CommentReply) => void;
   onShareComment: (comment: FoodComment) => void;
-  onOpenAiAnalysis: () => void;
+  onAnalyzeComment: (comment: FoodComment) => void;
   onNavigateTab: (tab: 'feed' | 'lists' | 'profile') => void;
   onReport: () => void;
   onClose: () => void;
@@ -36,8 +37,9 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
   onToggleLike,
   onToggleDecisor,
   onOpenReply,
+  onReplyToReply,
   onShareComment,
-  onOpenAiAnalysis,
+  onAnalyzeComment,
   onNavigateTab,
   onReport,
   onClose
@@ -144,6 +146,14 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
                           {comment.authorHandle}
                         </span>
                         <span className="text-xs text-gray-400">· {comment.timeAgo}</span>
+                        <button
+                          onClick={() => onAnalyzeComment(comment)}
+                          className="ml-auto rounded-full p-1 text-green-700 hover:bg-green-50"
+                          title="Analisar comentário com IA"
+                          aria-label="Analisar comentário com IA"
+                        >
+                          <Sparkles className="h-4 w-4" />
+                        </button>
                       </div>
 
                       <p className="mt-1 text-[13px] leading-snug text-gray-800">{comment.text}</p>
@@ -225,10 +235,10 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
                     <Pencil className="h-3.5 w-3.5 text-gray-600" />
                   </button>
                   <button
-                    onClick={onOpenAiAnalysis}
+                    onClick={() => onAnalyzeComment(comment)}
                     className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold text-gray-900 hover:bg-gray-100"
                   >
-                    <Sparkles className="h-3.5 w-3.5" />
+                    <Sparkles className="h-3.5 w-3.5 text-green-700" />
                     <span>Análise IA</span>
                   </button>
                   <button
@@ -241,11 +251,22 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
                 </div>
 
                 {comment.replies.length > 0 && (
-                  <div className="mt-2 ml-3 space-y-1 rounded-xl border border-gray-200 bg-gray-50 p-2">
+                  <div className="mt-2 ml-3 space-y-2 rounded-xl border border-gray-200 bg-gray-50 p-2.5">
                     {comment.replies.map((r) => (
-                      <p key={r.id} className="text-xs text-gray-700">
-                        <span className="font-semibold text-gray-900">{r.authorName}:</span> {r.text}
-                      </p>
+                      <div key={r.id} className="flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1 text-xs text-gray-700">
+                          <p className="font-semibold text-gray-900">
+                            {r.authorName} <span className="font-normal text-gray-400">· {r.timeAgo}</span>
+                          </p>
+                          <p>{r.text}</p>
+                        </div>
+                        <button
+                          onClick={() => onReplyToReply(comment, r)}
+                          className="shrink-0 rounded-full border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-green-800 hover:bg-green-50"
+                        >
+                          Responder
+                        </button>
+                      </div>
                     ))}
                   </div>
                 )}

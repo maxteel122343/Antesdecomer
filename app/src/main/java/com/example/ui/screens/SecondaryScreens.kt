@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -373,6 +374,12 @@ fun FoodDatabaseSearchScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("cheeseburger") }
+
+    LaunchedEffect(Unit) {
+        if (state.externalDbResults.isEmpty() && !state.isSearchingExternalDb) {
+            viewModel.searchFoodDatabases(query)
+        }
+    }
 
     Scaffold(
         containerColor = SurfaceWhite,

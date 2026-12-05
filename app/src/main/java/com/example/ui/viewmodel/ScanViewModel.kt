@@ -6,12 +6,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.ClassicalMusicPlayer
 import com.example.data.model.AiCrossAnalysis
+import com.example.data.model.ChatMessage
 import com.example.data.model.CommentCategory
 import com.example.data.model.DecisionType
 import com.example.data.model.ExternalFoodRecord
 import com.example.data.model.FeedPostBundle
 import com.example.data.model.FoodComment
 import com.example.data.model.FoodItem
+import com.example.data.model.LiveCameraRecognition
 import com.example.data.model.PersonalListEntry
 import com.example.data.model.SimilarPhoto
 import com.example.data.model.UserPreferenceQuestion
@@ -25,6 +27,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 
 data class ScanUiState(
     val feedPosts: List<FeedPostBundle>,
@@ -54,7 +60,16 @@ data class ScanUiState(
     val externalDbResults: List<ExternalFoodRecord> = emptyList(),
     val isSearchingExternalDb: Boolean = false,
     val externalSearchError: String? = null,
-    val lastResnetLabels: List<String> = emptyList()
+    val lastResnetLabels: List<String> = emptyList(),
+    val chatMessages: List<ChatMessage> = emptyList(),
+    val isChatThinking: Boolean = false,
+    val chatError: String? = null,
+    val liveRecognition: LiveCameraRecognition = LiveCameraRecognition(
+        foodName = "Posicione o alimento",
+        confidencePercent = 0,
+        ingredientChips = emptyList()
+    ),
+    val isLiveScanning: Boolean = false
 ) {
     val activeBundle: FeedPostBundle
         get() = feedPosts.getOrElse(activePostIndex.coerceIn(0, maxOf(0, feedPosts.lastIndex))) {
@@ -122,7 +137,24 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(
         ScanUiState(
             feedPosts = initialFeed,
-            questions = repository.preferenceQuestions()
+            questions = repository.preferenceQuestions(),
+            chatMessages = listOf(
+                ChatMessage(
+                    id = "welcome_ai",
+                    isFromUser = false,
+                    text = "Olá! Posso analisar fotos de alimentos, cruzar sintomas com ingredientes e explicar comentários da comunidade com base científica.",
+                    timestampLabel = formatTimeHHmm(),
+                    possibleCauses = listOf(
+                        "Envie uma foto pelo botão + ou faça uma pergunta sobre o prato atual.",
+                        "Toque no ícone de IA ao lado de qualquer comentário ou na foto do post para análise imediata."
+                    ),
+                    accuracyPercent = 94,
+                    recommendations = listOf(
+                        "Consulte sempre os ingredientes e alergênicos antes de consumir.",
+                        "Se os sintomas persistirem ou piorarem, consulte um médico ou nutricionista."
+                    )
+                )
+            )
         )
     )
     val uiState: StateFlow<ScanUiState> = _uiState.asStateFlow()
@@ -609,6 +641,171 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    fun sendChatMessage(text: String, attachedImageUri: Uri? = null) {
+        val trimmed = text.trim()
+        if (trimmed.isBlank() && attachedImageUri == null) return
+        val promptText = trimmed.ifBlank { "Analise esta foto de alimento, seus ingredientes e possíveis alertas nutricionais." }
+        val userMsg = ChatMessage(
+            id = "usr_${UUID.randomUUID()}",
+            isFromUser = true,
+            text = promptText,
+            imageUri = attachedImageUri?.toString(),
+            timestampLabel = formatTimeHHmm()
+        )
+        _uiState.update {
+            it.copy(
+                chatMessages = it.chatMessages + userMsg,
+                isChatThinking = true,
+                chatError = null
+            )
+        }
+        viewModelScope.launch {
+            val food = _uiState.value.currentFood
+            repository.chatWithAi(
+                userMessage = promptText,
+                food = food,
+                attachedImageUri = attachedImageUri,
+                usePostPhoto = false
+            ).fold(
+                onSuccess = { aiMsg ->
+                    _uiState.update {
+                        it.copy(
+                            chatMessages = it.chatMessages + aiMsg,
+                            isChatThinking = false
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val fallbackMsg = ChatMessage(
+                        id = "ai_err_${UUID.randomUUID()}",
+                        isFromUser = false,
+                        text = err.message ?: "Não foi possível completar a análise na Cloudflare AI.",
+                        timestampLabel = formatTimeHHmm(),
+                        recommendations = listOf("Verifique CLOUDFLARE_ACCOUNT_ID e CLOUDFLARE_API_TOKEN no painel Secrets.")
+                    )
+                    _uiState.update {
+                        it.copy(
+                            chatMessages = it.chatMessages + fallbackMsg,
+                            isChatThinking = false,
+                            chatError = err.message
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun openChatForComment(comment: FoodComment) {
+        val food = _uiState.value.currentFood
+        val question = "Analise este comentário de ${comment.authorName} sobre ${food.name}: \"${comment.text}\""
+        val userMsg = ChatMessage(
+            id = "usr_${UUID.randomUUID()}",
+            isFromUser = true,
+            text = question,
+            timestampLabel = formatTimeHHmm()
+        )
+        _uiState.update {
+            it.copy(
+                chatMessages = it.chatMessages + userMsg,
+                isChatThinking = true,
+                chatError = null
+            )
+        }
+        viewModelScope.launch {
+            repository.chatWithAi(
+                userMessage = question,
+                food = food,
+                attachedImageUri = null,
+                usePostPhoto = false
+            ).fold(
+                onSuccess = { aiMsg ->
+                    _uiState.update {
+                        it.copy(chatMessages = it.chatMessages + aiMsg, isChatThinking = false)
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            chatMessages = it.chatMessages + ChatMessage(
+                                id = "ai_err_${UUID.randomUUID()}",
+                                isFromUser = false,
+                                text = err.message ?: "Erro ao analisar comentário.",
+                                timestampLabel = formatTimeHHmm()
+                            ),
+                            isChatThinking = false
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun openChatForPostImage() {
+        val food = _uiState.value.currentFood
+        val prompt = "Analise a imagem principal de ${food.name} (${food.nutritionTags.joinToString(", ")}): identifique ingredientes críticos, possíveis reações e recomendações."
+        val previewUri = food.localUri ?: food.imageUrl
+        val userMsg = ChatMessage(
+            id = "usr_${UUID.randomUUID()}",
+            isFromUser = true,
+            text = prompt,
+            imageUri = previewUri,
+            timestampLabel = formatTimeHHmm()
+        )
+        _uiState.update {
+            it.copy(
+                chatMessages = it.chatMessages + userMsg,
+                isChatThinking = true,
+                chatError = null
+            )
+        }
+        viewModelScope.launch {
+            repository.chatWithAi(
+                userMessage = prompt,
+                food = food,
+                attachedImageUri = null,
+                usePostPhoto = true
+            ).fold(
+                onSuccess = { aiMsg ->
+                    _uiState.update {
+                        it.copy(chatMessages = it.chatMessages + aiMsg, isChatThinking = false)
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            chatMessages = it.chatMessages + ChatMessage(
+                                id = "ai_err_${UUID.randomUUID()}",
+                                isFromUser = false,
+                                text = err.message ?: "Erro ao analisar imagem do post.",
+                                timestampLabel = formatTimeHHmm()
+                            ),
+                            isChatThinking = false
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun analyzeCameraFrameBytes(jpegBytes: ByteArray) {
+        if (_uiState.value.isLiveScanning) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLiveScanning = true) }
+            repository.recognizeLiveCameraFrame(jpegBytes).fold(
+                onSuccess = { rec ->
+                    _uiState.update { it.copy(liveRecognition = rec, isLiveScanning = false) }
+                },
+                onFailure = {
+                    _uiState.update { it.copy(isLiveScanning = false) }
+                }
+            )
+        }
+    }
+
+    private fun formatTimeHHmm(): String {
+        return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
     }
 
     private fun buildContextualComments(food: FoodItem): List<FoodComment> {

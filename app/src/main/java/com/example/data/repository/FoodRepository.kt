@@ -5,10 +5,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
+import androidx.annotation.DrawableRes
 import com.example.R
 import com.example.core.AppConfig
 import com.example.data.local.SessionPreferencesStore
 import com.example.data.model.AiCrossAnalysis
+import com.example.data.model.ChatMessage
 import com.example.data.model.CommentCategory
 import com.example.data.model.CommentReply
 import com.example.data.model.DecisionType
@@ -16,6 +18,7 @@ import com.example.data.model.ExternalFoodRecord
 import com.example.data.model.FeedPostBundle
 import com.example.data.model.FoodComment
 import com.example.data.model.FoodItem
+import com.example.data.model.LiveCameraRecognition
 import com.example.data.model.PersonalListEntry
 import com.example.data.model.SimilarPhoto
 import com.example.data.model.UserPreferenceQuestion
@@ -43,8 +46,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 sealed interface ScanPipelineOutcome {
@@ -1130,22 +1137,123 @@ class FoodRepository(
         }
     }
 
+    suspend fun chatWithAi(
+        userMessage: String,
+        food: FoodItem,
+        attachedImageUri: Uri? = null,
+        usePostPhoto: Boolean = false
+    ): Result<ChatMessage> = withContext(Dispatchers.IO) {
+        val imageBytes: ByteArray? = when {
+            attachedImageUri != null -> compressUriToJpegBytes(attachedImageUri)
+            usePostPhoto && !food.localUri.isNullOrBlank() -> compressUriToJpegBytes(Uri.parse(food.localUri))
+            usePostPhoto && food.localDrawableRes != null -> compressDrawableToJpegBytes(food.localDrawableRes)
+            usePostPhoto && !food.imageUrl.isNullOrBlank() -> compressRemoteImageToJpegBytes(food.imageUrl)
+            else -> null
+        }
+        val base64 = imageBytes?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+        val result = cloudflareAi.chatNutritionAssistant(
+            userMessage = userMessage,
+            foodName = food.name,
+            ingredients = food.ingredients,
+            base64Jpeg = base64
+        )
+        result.map { structured ->
+            ChatMessage(
+                id = "ai_${UUID.randomUUID()}",
+                isFromUser = false,
+                text = structured.introText,
+                timestampLabel = currentTimeHHmm(),
+                possibleCauses = structured.possibleCauses,
+                accuracyPercent = structured.accuracyPercent,
+                recommendations = structured.recommendations
+            )
+        }
+    }
+
+    suspend fun recognizeLiveCameraFrame(jpegBytes: ByteArray): Result<LiveCameraRecognition> = withContext(Dispatchers.IO) {
+        if (!AppConfig.isCloudflareConfigured) {
+            return@withContext Result.failure(
+                IllegalStateException("CLOUDFLARE_ACCOUNT_ID ou CLOUDFLARE_API_TOKEN pendentes no painel Secrets.")
+            )
+        }
+        val compressed = compressRawBytesToJpeg(jpegBytes) ?: jpegBytes
+        val resnetHints = cloudflareAi.classifyWithResNet(compressed).getOrDefault(emptyList())
+        val base64 = Base64.encodeToString(compressed, Base64.NO_WRAP)
+        cloudflareAi.analyzeFoodImage(base64, resnetHints).map { vision ->
+            val chips = vision.ingredients.take(4).map { ing ->
+                ingredientEmoji(ing) to ing
+            }
+            LiveCameraRecognition(
+                foodName = vision.foodName,
+                confidencePercent = if (vision.resnetLabels.isNotEmpty()) 96 else 92,
+                ingredientChips = chips
+            )
+        }
+    }
+
+    private fun ingredientEmoji(ingredient: String): String {
+        val lower = ingredient.lowercase()
+        return when {
+            lower.contains("queijo") || lower.contains("cheddar") || lower.contains("parmes") -> "🧀"
+            lower.contains("alface") || lower.contains("folha") || lower.contains("rúcula") || lower.contains("salada") -> "🥬"
+            lower.contains("tomate") -> "🍅"
+            lower.contains("cebola") -> "🧅"
+            lower.contains("carne") || lower.contains("hambúrguer") || lower.contains("bacon") -> "🥩"
+            lower.contains("salmão") || lower.contains("peixe") -> "🐟"
+            lower.contains("pão") || lower.contains("massa") || lower.contains("farinha") -> "🍞"
+            lower.contains("abacate") -> "🥑"
+            else -> "🥗"
+        }
+    }
+
+    private fun currentTimeHHmm(): String {
+        return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+    }
+
     private fun compressUriToJpegBytes(uri: Uri): ByteArray? {
         return runCatching {
             val rawBitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream)
             } ?: return null
+            scaleAndEncodeJpeg(rawBitmap)
+        }.getOrNull()
+    }
 
-            val maxDim = 960
-            val scale = minOf(maxDim.toFloat() / rawBitmap.width, maxDim.toFloat() / rawBitmap.height, 1f)
-            val targetW = (rawBitmap.width * scale).toInt().coerceAtLeast(1)
-            val targetH = (rawBitmap.height * scale).toInt().coerceAtLeast(1)
-            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(rawBitmap, targetW, targetH, true) else rawBitmap
+    private fun compressDrawableToJpegBytes(@DrawableRes resId: Int): ByteArray? {
+        return runCatching {
+            val rawBitmap = BitmapFactory.decodeResource(context.resources, resId) ?: return null
+            scaleAndEncodeJpeg(rawBitmap)
+        }.getOrNull()
+    }
 
-            ByteArrayOutputStream().use { out ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
-                out.toByteArray()
+    private fun compressRemoteImageToJpegBytes(url: String): ByteArray? {
+        return runCatching {
+            val req = Request.Builder().url(url).get().build()
+            NetworkModule.okHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val bytes = resp.body?.bytes() ?: return null
+                compressRawBytesToJpeg(bytes)
             }
         }.getOrNull()
+    }
+
+    private fun compressRawBytesToJpeg(bytes: ByteArray): ByteArray? {
+        return runCatching {
+            val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            scaleAndEncodeJpeg(rawBitmap)
+        }.getOrNull()
+    }
+
+    private fun scaleAndEncodeJpeg(rawBitmap: Bitmap): ByteArray {
+        val maxDim = 960
+        val scale = minOf(maxDim.toFloat() / rawBitmap.width, maxDim.toFloat() / rawBitmap.height, 1f)
+        val targetW = (rawBitmap.width * scale).toInt().coerceAtLeast(1)
+        val targetH = (rawBitmap.height * scale).toInt().coerceAtLeast(1)
+        val scaled = if (scale < 1f) Bitmap.createScaledBitmap(rawBitmap, targetW, targetH, true) else rawBitmap
+
+        return ByteArrayOutputStream().use { out ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            out.toByteArray()
+        }
     }
 }

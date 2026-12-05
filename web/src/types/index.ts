@@ -85,3 +85,21 @@ export interface ExternalFoodRecord {
   nutriScore?: string;
   imageUrl?: string;
 }
+
+export interface ChatMessage {
+  id: string;
+  isFromUser: boolean;
+  text: string;
+  imageUrl?: string;
+  timestampLabel: string;
+  possibleCauses?: string[];
+  accuracyPercent?: number;
+  recommendations?: string[];
+}
+
+export interface LiveCameraRecognition {
+  foodName: string;
+  confidencePercent: number;
+  ingredientChips: { emoji: string; label: string }[];
+}
+

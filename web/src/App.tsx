@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Bookmark,
   Camera,
+  MessageCircle,
   MoreHorizontal,
   Music,
   Search,
@@ -26,10 +27,12 @@ import {
   supabase,
   uploadFoodScanImage
 } from './lib/supabase';
-import { analyzeFoodImageWeb, crossAnalyzeCommentWeb } from './lib/cloudflareAi';
+import { analyzeFoodImageWeb, chatNutritionWeb, crossAnalyzeCommentWeb } from './lib/cloudflareAi';
 import type {
   AiCrossAnalysis,
+  ChatMessage,
   CommentCategory,
+  CommentReply,
   DecisionType,
   ExternalFoodRecord,
   FoodComment,
@@ -39,6 +42,7 @@ import type {
 } from './types';
 import { FeedPostCard } from './components/FeedPostCard';
 import { CommentsModal } from './components/CommentsModal';
+import { ChatAiModal } from './components/ChatAiModal';
 import { AuthModal, FoodDbSearchModal, PersonalListsModal, ScannerModal } from './components/Overlays';
 
 const QUESTIONS = [
@@ -77,11 +81,31 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
 
   const [showCommentsModal, setShowCommentsModal] = useState(false);
+  const [showChatAiModal, setShowChatAiModal] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showScannerModal, setShowScannerModal] = useState(false);
   const [showListsModal, setShowListsModal] = useState(false);
   const [showDbModal, setShowDbModal] = useState(false);
   const [showQuestionDialog, setShowQuestionDialog] = useState(false);
+
+  const [isChatThinking, setIsChatThinking] = useState(false);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
+    {
+      id: 'welcome_ai',
+      isFromUser: false,
+      text: 'Olá! Envie perguntas ou fotos de alimentos pelo botão + e eu analiso ingredientes, possíveis causas e recomendações.',
+      timestampLabel: 'Agora',
+      possibleCauses: [
+        'Toque no ícone de IA em qualquer comentário ou na foto do post para análise imediata.',
+        'Envie qualquer foto do seu dispositivo pelo botão + abaixo.'
+      ],
+      accuracyPercent: 94,
+      recommendations: [
+        'Confira alergênicos como glúten, lactose e excesso de sódio antes de consumir.',
+        'Se os sintomas persistirem ou piorarem, consulte um médico ou nutricionista.'
+      ]
+    }
+  ]);
 
   const [composerState, setComposerState] = useState<{ open: boolean; alreadyAte: boolean }>({
     open: false,
@@ -443,15 +467,86 @@ export default function App() {
     setToast(`Carregado de ${rec.source}: ${rec.name}`);
   };
 
+  const timeNowHHmm = () =>
+    new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+
+  const sendChatMessage = async (
+    text: string,
+    imageInput?: File | string | null,
+    targetFood: FoodPost = activePost
+  ) => {
+    const promptText = text.trim() || 'Analise esta foto de alimento e seus possíveis riscos.';
+    const previewUrl =
+      imageInput instanceof File ? URL.createObjectURL(imageInput) : imageInput || undefined;
+    const userMsg: ChatMessage = {
+      id: `u_${Date.now()}`,
+      isFromUser: true,
+      text: promptText,
+      imageUrl: previewUrl,
+      timestampLabel: timeNowHHmm()
+    };
+    setChatMessages((prev) => [...prev, userMsg]);
+    setIsChatThinking(true);
+    try {
+      const res = await chatNutritionWeb(
+        promptText,
+        targetFood.name,
+        targetFood.ingredients,
+        imageInput
+      );
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: `ai_${Date.now()}`,
+          isFromUser: false,
+          text: res.introText,
+          possibleCauses: res.possibleCauses,
+          accuracyPercent: res.accuracyPercent,
+          recommendations: res.recommendations,
+          timestampLabel: timeNowHHmm()
+        }
+      ]);
+    } catch (err) {
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: `ai_err_${Date.now()}`,
+          isFromUser: false,
+          text: err instanceof Error ? err.message : 'Erro ao consultar Cloudflare AI.',
+          timestampLabel: timeNowHHmm()
+        }
+      ]);
+    } finally {
+      setIsChatThinking(false);
+    }
+  };
+
+  const handleAnalyzeCommentInChat = (comment: FoodComment) => {
+    setShowCommentsModal(false);
+    setShowChatAiModal(true);
+    sendChatMessage(
+      `Analise este comentário de ${comment.authorName} sobre ${activePost.name}: "${comment.text}"`
+    );
+  };
+
+  const handleAnalyzePostImageInChat = (post: FoodPost) => {
+    setShowChatAiModal(true);
+    sendChatMessage(
+      `Analise a imagem principal de ${post.name} (${post.nutritionTags.join(', ')}): ingredientes críticos, riscos e recomendações.`,
+      post.imageUrl,
+      post
+    );
+  };
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-100 sm:p-4">
       <div className="relative flex h-screen w-full max-w-[440px] flex-col overflow-hidden bg-white shadow-2xl sm:h-[92vh] sm:rounded-3xl sm:border sm:border-gray-200">
         {/* Top App Bar */}
         <header className="relative z-20 flex h-[56px] shrink-0 items-center justify-between border-b border-gray-100 bg-white px-3">
           <button
-            onClick={() => setShowDbModal(true)}
+            onClick={() => setShowScannerModal(true)}
             className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-gray-100"
-            aria-label="Consultar bases de alimentos"
+            aria-label="Abrir câmera ao vivo"
           >
             <ArrowLeft className="h-5 w-5 text-gray-900" />
           </button>
@@ -485,6 +580,15 @@ export default function App() {
                     className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs font-semibold hover:bg-gray-50"
                   >
                     <Camera className="h-4 w-4" /> Escanear / Enviar Foto
+                  </button>
+                  <button
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setShowChatAiModal(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs font-semibold hover:bg-gray-50"
+                  >
+                    <Sparkles className="h-4 w-4 text-green-700" /> Chat com IA
                   </button>
                   <button
                     onClick={() => {
@@ -575,6 +679,8 @@ export default function App() {
                 navigator.clipboard?.writeText(`${post.name} — ${c.authorName}: "${c.text}"`);
                 setToast('Comentário copiado para compartilhar!');
               }}
+              onAnalyzeComment={handleAnalyzeCommentInChat}
+              onAnalyzePostImage={handleAnalyzePostImageInChat}
               onSelectSimilarPhoto={(sp: SimilarPhoto) => {
                 setPosts((prev) =>
                   prev.map((p) =>
@@ -601,6 +707,46 @@ export default function App() {
           ))}
         </div>
 
+        {/* Prominent Bottom Camera CTA + Quick Navigation Bar */}
+        <nav className="z-20 flex shrink-0 items-center justify-around border-t border-gray-200 bg-white px-2 py-2">
+          <button
+            onClick={() => setShowDbModal(true)}
+            className="flex flex-col items-center gap-0.5 text-[11px] font-medium text-gray-600 hover:text-gray-900"
+          >
+            <Search className="h-5 w-5" />
+            <span>Explorar</span>
+          </button>
+          <button
+            onClick={() => setShowListsModal(true)}
+            className="flex flex-col items-center gap-0.5 text-[11px] font-medium text-gray-600 hover:text-gray-900"
+          >
+            <Bookmark className="h-5 w-5" />
+            <span>Listas</span>
+          </button>
+          <button
+            onClick={() => setShowScannerModal(true)}
+            className="flex items-center gap-1.5 rounded-full bg-green-700 px-4 py-2 text-xs font-bold text-white shadow-md hover:bg-green-800"
+            aria-label="Abrir câmera ao vivo"
+          >
+            <Camera className="h-4 w-4" />
+            <span>Câmera</span>
+          </button>
+          <button
+            onClick={() => setShowChatAiModal(true)}
+            className="flex flex-col items-center gap-0.5 text-[11px] font-bold text-green-700 hover:text-green-900"
+          >
+            <MessageCircle className="h-5 w-5" />
+            <span>Chat IA</span>
+          </button>
+          <button
+            onClick={() => setShowAuthModal(true)}
+            className="flex flex-col items-center gap-0.5 text-[11px] font-medium text-gray-600 hover:text-gray-900"
+          >
+            <UserIcon className="h-5 w-5" />
+            <span>Perfil</span>
+          </button>
+        </nav>
+
         {/* Shutter flash overlay */}
         {shutterFlash && <div className="pointer-events-none fixed inset-0 z-50 bg-white/90" />}
       </div>
@@ -613,12 +759,19 @@ export default function App() {
           onSelectCategory={setSelectedCategory}
           onToggleLike={handleToggleCommentLike}
           onToggleDecisor={handleToggleDecisor}
-          onOpenReply={(c) => setReplyTarget(c)}
+          onOpenReply={(c) => {
+            setReplyTarget(c);
+            setReplyDraft('');
+          }}
+          onReplyToReply={(parent: FoodComment, r: CommentReply) => {
+            setReplyTarget(parent);
+            setReplyDraft(`@${r.authorName} `);
+          }}
           onShareComment={(c) => {
             navigator.clipboard?.writeText(`${activePost.name} — ${c.authorName}: "${c.text}"`);
             setToast('Comentário copiado!');
           }}
-          onOpenAiAnalysis={() => setToast(`Ingredientes: ${activePost.ingredients.join(', ')}`)}
+          onAnalyzeComment={handleAnalyzeCommentInChat}
           onNavigateTab={(tab) => {
             if (tab === 'lists') setShowListsModal(true);
             if (tab === 'profile') setShowAuthModal(true);
@@ -628,6 +781,20 @@ export default function App() {
             setToast('Denúncia registrada para revisão.');
           }}
           onClose={() => setShowCommentsModal(false)}
+        />
+      )}
+
+      {showChatAiModal && (
+        <ChatAiModal
+          messages={chatMessages}
+          isThinking={isChatThinking}
+          onSendMessage={(text, file) => sendChatMessage(text, file)}
+          onNavigateTab={(tab) => {
+            if (tab === 'explore') setShowDbModal(true);
+            if (tab === 'meals') setShowListsModal(true);
+            if (tab === 'profile') setShowAuthModal(true);
+          }}
+          onClose={() => setShowChatAiModal(false)}
         />
       )}
 
@@ -641,7 +808,14 @@ export default function App() {
       )}
 
       {showScannerModal && (
-        <ScannerModal onFileSelected={handlePhotoFile} onClose={() => setShowScannerModal(false)} />
+        <ScannerModal
+          onFileSelected={handlePhotoFile}
+          onOpenHistory={() => setShowListsModal(true)}
+          onOpenProfile={() => setShowAuthModal(true)}
+          onOpenFoodDb={() => setShowDbModal(true)}
+          onOpenChatAi={() => setShowChatAiModal(true)}
+          onClose={() => setShowScannerModal(false)}
+        />
       )}
 
       {showListsModal && (

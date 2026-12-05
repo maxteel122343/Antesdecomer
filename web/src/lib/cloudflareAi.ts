@@ -141,3 +141,89 @@ export async function crossAnalyzeCommentWeb(
     modelUsed: '@cf/meta/llama-3.1-8b-instruct'
   };
 }
+
+async function toBase64FromInput(input?: File | string | null): Promise<string | null> {
+  if (!input) return null;
+  try {
+    if (input instanceof File) {
+      const buf = await input.arrayBuffer();
+      return btoa(new Uint8Array(buf).reduce((d, b) => d + String.fromCharCode(b), ''));
+    }
+    const resp = await fetch(input);
+    if (!resp.ok) return null;
+    const buf = await resp.arrayBuffer();
+    return btoa(new Uint8Array(buf).reduce((d, b) => d + String.fromCharCode(b), ''));
+  } catch {
+    return null;
+  }
+}
+
+export async function chatNutritionWeb(
+  userMessage: string,
+  foodName: string,
+  ingredients: string[],
+  imageInput?: File | string | null
+): Promise<{
+  introText: string;
+  possibleCauses: string[];
+  accuracyPercent: number;
+  recommendations: string[];
+}> {
+  if (!isCloudflareConfigured) {
+    throw new Error('Configure VITE_CLOUDFLARE_ACCOUNT_ID e VITE_CLOUDFLARE_API_TOKEN no arquivo .env.');
+  }
+
+  const base64 = await toBase64FromInput(imageInput);
+  const useVision = Boolean(base64);
+  const model = useVision ? '@cf/meta/llama-3.2-11b-vision-instruct' : '@cf/meta/llama-3.1-8b-instruct';
+
+  const prompt = `Você é um assistente nutricionista científico do app Escanear Alimento.
+Alimento em foco: ${foodName}
+Ingredientes conhecidos: ${ingredients.join(', ')}
+Pergunta do usuário: "${userMessage}"
+
+Responda EXCLUSIVAMENTE em JSON válido (sem markdown):
+{
+  "intro_text": "explicação objetiva em português",
+  "possible_causes": ["causa 1", "causa 2", "causa 3"],
+  "accuracy_percent": 84,
+  "recommendations": ["recomendação 1", "recomendação 2", "recomendação 3"]
+}`;
+
+  const messages = useVision
+    ? [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: prompt },
+            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${base64}` } }
+          ]
+        }
+      ]
+    : [
+        { role: 'system', content: 'Responda apenas JSON válido em português brasileiro.' },
+        { role: 'user', content: prompt }
+      ];
+
+  const resp = await fetch(cfUrl(model), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiToken}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ messages, max_tokens: 480 })
+  });
+
+  if (!resp.ok) throw new Error(`Cloudflare Chat AI HTTP ${resp.status}`);
+  const json = await resp.json();
+  const raw = json?.result?.response || '';
+  const parsed = extractJson(raw);
+
+  return {
+    introText: String(parsed?.intro_text || raw || `Análise gerada para ${foodName}.`),
+    possibleCauses: Array.isArray(parsed?.possible_causes) ? parsed.possible_causes.map(String) : [],
+    accuracyPercent: Number(parsed?.accuracy_percent || 84),
+    recommendations: Array.isArray(parsed?.recommendations) ? parsed.recommendations.map(String) : []
+  };
+}
+

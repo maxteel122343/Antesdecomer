@@ -67,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.CommentCategory
+import com.example.data.model.CommentReply
 import com.example.data.model.FoodComment
 import com.example.data.model.FoodItem
 import com.example.ui.theme.AlertAmber
@@ -100,8 +101,9 @@ fun CommentsModalSheet(
     onToggleLike: (FoodComment) -> Unit,
     onToggleDecisor: (FoodComment) -> Unit,
     onOpenReply: (FoodComment) -> Unit,
+    onReplyToReply: (FoodComment, CommentReply) -> Unit,
     onShareComment: (FoodComment) -> Unit,
-    onOpenAiAnalysis: () -> Unit,
+    onAnalyzeComment: (FoodComment) -> Unit,
     onNavigateToFeed: () -> Unit,
     onNavigateToLists: () -> Unit,
     onNavigateToProfile: () -> Unit,
@@ -257,8 +259,9 @@ fun CommentsModalSheet(
                                 onToggleLike = { onToggleLike(comment) },
                                 onToggleDecisor = { onToggleDecisor(comment) },
                                 onOpenReply = { onOpenReply(comment) },
+                                onReplyToReply = { reply -> onReplyToReply(comment, reply) },
                                 onShare = { onShareComment(comment) },
-                                onOpenAiAnalysis = onOpenAiAnalysis
+                                onAnalyzeComment = { onAnalyzeComment(comment) }
                             )
                         }
                     }
@@ -275,8 +278,9 @@ private fun ModalCommentCard(
     onToggleLike: () -> Unit,
     onToggleDecisor: () -> Unit,
     onOpenReply: () -> Unit,
+    onReplyToReply: (CommentReply) -> Unit,
     onShare: () -> Unit,
-    onOpenAiAnalysis: () -> Unit
+    onAnalyzeComment: () -> Unit
 ) {
     val dotColor = when (comment.category) {
         CommentCategory.CRITICAL -> CriticalRed
@@ -358,8 +362,22 @@ private fun ModalCommentCard(
                             Text(
                                 text = " · ${comment.timeAgo}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = InkMuted
+                                color = InkMuted,
+                                modifier = Modifier.weight(1f)
                             )
+                            IconButton(
+                                onClick = onAnalyzeComment,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .testTag("modal_analyze_comment_${comment.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = "Analisar comentário com IA",
+                                    tint = PositiveGreen,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(4.dp))
@@ -549,13 +567,13 @@ private fun ModalCommentCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { onOpenAiAnalysis() }
+                    .clickable { onAnalyzeComment() }
                     .padding(horizontal = 4.dp, vertical = 4.dp)
             ) {
                 Icon(
                     imageVector = Icons.Filled.AutoAwesome,
                     contentDescription = null,
-                    tint = InkPrimary,
+                    tint = PositiveGreen,
                     modifier = Modifier.size(15.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
@@ -588,14 +606,43 @@ private fun ModalCommentCard(
                     .border(1.dp, HairlineGray, RoundedCornerShape(10.dp))
                     .background(ChipSurface.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
                     .padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 comment.replies.forEach { reply ->
-                    Text(
-                        text = "${reply.authorName}: ${reply.text}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = InkPrimary
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${reply.authorName} · ${reply.timeAgo}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = InkSecondary
+                            )
+                            Text(
+                                text = reply.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = InkPrimary
+                            )
+                        }
+                        Surface(
+                            onClick = { onReplyToReply(reply) },
+                            shape = RoundedCornerShape(50),
+                            color = SurfaceWhite,
+                            border = BorderStroke(0.8.dp, HairlineGray),
+                            modifier = Modifier
+                                .padding(start = 8.dp)
+                                .testTag("reply_to_reply_${reply.id}")
+                        ) {
+                            Text(
+                                text = "Responder",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = PositiveGreenDark,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEvents
@@ -129,6 +131,7 @@ import kotlinx.coroutines.launch
 fun ScanFoodScreen(
     viewModel: ScanViewModel,
     onNavigateToCamera: () -> Unit,
+    onNavigateToChatAi: () -> Unit,
     onNavigateToAuth: () -> Unit,
     onNavigateToLists: () -> Unit,
     onNavigateToFoodDb: () -> Unit
@@ -193,7 +196,7 @@ fun ScanFoodScreen(
                     ),
                     navigationIcon = {
                         IconButton(
-                            onClick = onNavigateToFoodDb,
+                            onClick = onNavigateToCamera,
                             modifier = Modifier.testTag("back_button")
                         ) {
                             Icon(
@@ -258,6 +261,14 @@ fun ScanFoodScreen(
                                     }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("Chat com IA (Perguntas e Fotos)") },
+                                    leadingIcon = { Icon(Icons.Filled.AutoAwesome, null, tint = PositiveGreen) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onNavigateToChatAi()
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Consultar Open Food Facts / USDA") },
                                     leadingIcon = { Icon(Icons.Filled.Search, null) },
                                     onClick = {
@@ -303,6 +314,98 @@ fun ScanFoodScreen(
                         }
                     }
                 )
+            },
+            bottomBar = {
+                Surface(
+                    color = SurfaceWhite,
+                    shadowElevation = 10.dp,
+                    border = BorderStroke(0.8.dp, HairlineGray),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onNavigateToFoodDb() }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .testTag("bottom_nav_databases")
+                        ) {
+                            Icon(Icons.Filled.Search, contentDescription = "Explorar Bases", tint = InkSecondary, modifier = Modifier.size(21.dp))
+                            Text("Explorar", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
+                        }
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onNavigateToLists() }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .testTag("bottom_nav_lists")
+                        ) {
+                            Icon(Icons.Filled.Bookmark, contentDescription = "Listas", tint = InkSecondary, modifier = Modifier.size(21.dp))
+                            Text("Listas", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
+                        }
+
+                        // Prominent Camera Pill in the exact bottom spot highlighted by the user
+                        Surface(
+                            onClick = onNavigateToCamera,
+                            shape = RoundedCornerShape(50),
+                            color = PositiveGreen,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.testTag("bottom_camera_cta")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CameraAlt,
+                                    contentDescription = "Abrir câmera ao vivo",
+                                    tint = SurfaceWhite,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Câmera",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = SurfaceWhite
+                                )
+                            }
+                        }
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onNavigateToChatAi() }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .testTag("bottom_nav_chat_ai")
+                        ) {
+                            Icon(Icons.Filled.ChatBubble, contentDescription = "Chat com IA", tint = PositiveGreen, modifier = Modifier.size(21.dp))
+                            Text("Chat IA", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = PositiveGreenDark)
+                        }
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onNavigateToAuth() }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .testTag("bottom_nav_profile")
+                        ) {
+                            Icon(Icons.Filled.Person, contentDescription = "Perfil", tint = InkSecondary, modifier = Modifier.size(21.dp))
+                            Text("Perfil", style = MaterialTheme.typography.labelSmall, color = InkSecondary)
+                        }
+                    }
+                }
             }
         ) { innerPadding ->
             // TikTok-style VerticalPager: each page is a distinct user food scan post
@@ -526,6 +629,42 @@ fun ScanFoodScreen(
                                         modifier = Modifier.fillMaxSize()
                                     )
 
+                                    // Analyze Image icon pill on main photo
+                                    Surface(
+                                        onClick = {
+                                            viewModel.openChatForPostImage()
+                                            onNavigateToChatAi()
+                                        },
+                                        shape = RoundedCornerShape(50),
+                                        color = Color.Black.copy(alpha = 0.65f),
+                                        border = BorderStroke(1.dp, SurfaceWhite.copy(alpha = 0.45f)),
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(8.dp)
+                                            .testTag("analyze_post_image_button")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.AutoAwesome,
+                                                contentDescription = "Analisar imagem com IA",
+                                                tint = SurfaceWhite,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Analisar IA",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 10.sp
+                                                ),
+                                                color = SurfaceWhite
+                                            )
+                                        }
+                                    }
+
                                     if (state.isScanningPhoto && isActivePage) {
                                         Box(
                                             modifier = Modifier
@@ -619,7 +758,14 @@ fun ScanFoodScreen(
                                         }
                                         context.startActivity(Intent.createChooser(shareIntent, "Compartilhar comentário"))
                                     },
-                                    onOpenAiAnalysis = { showAiDetailDialog = true },
+                                    onAnalyzeComment = { comment ->
+                                        viewModel.openChatForComment(comment)
+                                        onNavigateToChatAi()
+                                    },
+                                    onOpenAiAnalysis = {
+                                        viewModel.openChatForPostImage()
+                                        onNavigateToChatAi()
+                                    },
                                     modifier = Modifier
                                         .width(panelWidth)
                                         .align(Alignment.TopEnd)
@@ -978,6 +1124,10 @@ fun ScanFoodScreen(
                 replyTarget = target
                 replyDraft = ""
             },
+            onReplyToReply = { parentComment, reply ->
+                replyTarget = parentComment
+                replyDraft = "@${reply.authorName} "
+            },
             onShareComment = { comment ->
                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
@@ -988,7 +1138,11 @@ fun ScanFoodScreen(
                 }
                 context.startActivity(Intent.createChooser(shareIntent, "Compartilhar comentário"))
             },
-            onOpenAiAnalysis = { showAiDetailDialog = true },
+            onAnalyzeComment = { comment ->
+                viewModel.closeCommentsModal()
+                viewModel.openChatForComment(comment)
+                onNavigateToChatAi()
+            },
             onNavigateToFeed = { viewModel.closeCommentsModal() },
             onNavigateToLists = onNavigateToLists,
             onNavigateToProfile = onNavigateToAuth,

@@ -33,6 +33,8 @@ interface FeedPostCardProps {
   onOpenCommentComposer: (alreadyAte: boolean) => void;
   onOpenReply: (comment: FoodComment) => void;
   onShareComment: (comment: FoodComment) => void;
+  onAnalyzeComment: (comment: FoodComment) => void;
+  onAnalyzePostImage: (post: FoodPost) => void;
   onSelectSimilarPhoto: (photo: SimilarPhoto) => void;
   onOpenScanner: () => void;
   onDecide: (decision: DecisionType) => void;
@@ -57,6 +59,8 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
   onOpenCommentComposer,
   onOpenReply,
   onShareComment,
+  onAnalyzeComment,
+  onAnalyzePostImage,
   onSelectSimilarPhoto,
   onOpenScanner,
   onDecide,
@@ -181,6 +185,14 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
           {/* Left Food Photo */}
           <div className="relative mt-3 h-[304px] w-[51%] overflow-hidden rounded-2xl bg-gray-100 shadow-sm">
             <img src={post.imageUrl} alt={post.name} className="h-full w-full object-cover" />
+            <button
+              onClick={() => onAnalyzePostImage(post)}
+              className="absolute top-2 left-2 flex items-center gap-1 rounded-full border border-white/40 bg-black/65 px-2.5 py-1 text-[10px] font-bold text-white backdrop-blur-xs hover:bg-black/80"
+              aria-label="Analisar imagem com IA"
+            >
+              <Sparkles className="h-3 w-3 text-green-400" />
+              <span>Analisar IA</span>
+            </button>
             <div className="absolute inset-x-0 bottom-0 flex items-center gap-1.5 bg-black/30 p-2 backdrop-blur-[2px]">
               <button
                 onClick={() => onOpenCommentComposer(true)}
@@ -226,6 +238,14 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
                       </span>
                       <span className="truncate text-[11px] font-bold text-gray-900">{c.authorName}</span>
                       <span className="shrink-0 text-[10px] text-gray-400">· {c.timeAgo}</span>
+                      <button
+                        onClick={() => onAnalyzeComment(c)}
+                        className={`ml-auto rounded-full p-1 hover:bg-gray-100 ${accentText}`}
+                        title="Analisar comentário com IA"
+                        aria-label="Analisar comentário com IA"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                     <p className="mt-1 text-[11.5px] leading-snug text-gray-800">{c.text}</p>
 

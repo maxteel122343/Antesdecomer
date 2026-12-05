@@ -10,6 +10,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CameraScannerScreen
+import com.example.ui.screens.ChatAiScreen
 import com.example.ui.screens.FoodDatabaseSearchScreen
 import com.example.ui.screens.PersonalListsScreen
 import com.example.ui.screens.ScanFoodScreen
@@ -19,6 +20,7 @@ import com.example.ui.viewmodel.ScanViewModel
 object AppRoutes {
     const val ROUTE_SCAN = "scan_food"
     const val ROUTE_CAMERA = "camera_scanner"
+    const val ROUTE_CHAT_AI = "chat_ai"
     const val ROUTE_AUTH = "auth"
     const val ROUTE_LISTS = "personal_lists"
     const val ROUTE_FOOD_DB = "food_databases"
@@ -41,6 +43,7 @@ class MainActivity : ComponentActivity() {
                         ScanFoodScreen(
                             viewModel = scanViewModel,
                             onNavigateToCamera = { navController.navigate(AppRoutes.ROUTE_CAMERA) },
+                            onNavigateToChatAi = { navController.navigate(AppRoutes.ROUTE_CHAT_AI) },
                             onNavigateToAuth = { navController.navigate(AppRoutes.ROUTE_AUTH) },
                             onNavigateToLists = { navController.navigate(AppRoutes.ROUTE_LISTS) },
                             onNavigateToFoodDb = { navController.navigate(AppRoutes.ROUTE_FOOD_DB) }
@@ -48,8 +51,25 @@ class MainActivity : ComponentActivity() {
                     }
                     composable(AppRoutes.ROUTE_CAMERA) {
                         CameraScannerScreen(
+                            viewModel = scanViewModel,
                             onPhotoCaptured = { uri -> scanViewModel.processScannedPhoto(uri) },
+                            onNavigateToHistory = { navController.navigate(AppRoutes.ROUTE_LISTS) },
+                            onNavigateToProfile = { navController.navigate(AppRoutes.ROUTE_AUTH) },
+                            onNavigateToFoodDb = { navController.navigate(AppRoutes.ROUTE_FOOD_DB) },
+                            onNavigateToChatAi = { navController.navigate(AppRoutes.ROUTE_CHAT_AI) },
                             onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(AppRoutes.ROUTE_CHAT_AI) {
+                        ChatAiScreen(
+                            viewModel = scanViewModel,
+                            onBack = { navController.popBackStack() },
+                            onNavigateToFeed = {
+                                navController.popBackStack(AppRoutes.ROUTE_SCAN, inclusive = false)
+                            },
+                            onNavigateToExplore = { navController.navigate(AppRoutes.ROUTE_FOOD_DB) },
+                            onNavigateToMeals = { navController.navigate(AppRoutes.ROUTE_LISTS) },
+                            onNavigateToProfile = { navController.navigate(AppRoutes.ROUTE_AUTH) }
                         )
                     }
                     composable(AppRoutes.ROUTE_AUTH) {

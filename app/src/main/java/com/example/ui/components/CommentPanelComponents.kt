@@ -223,6 +223,7 @@ fun OverlaidCommentColumn(
     onToggleDecisor: (FoodComment) -> Unit,
     onOpenReply: (FoodComment) -> Unit,
     onShareComment: (FoodComment) -> Unit,
+    onAnalyzeComment: (FoodComment) -> Unit,
     onOpenAiAnalysis: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -309,7 +310,8 @@ fun OverlaidCommentColumn(
                                 accentColor = accentColor,
                                 onToggleDecisor = { onToggleDecisor(comment) },
                                 onOpenReply = { onOpenReply(comment) },
-                                onShare = { onShareComment(comment) }
+                                onShare = { onShareComment(comment) },
+                                onAnalyze = { onAnalyzeComment(comment) }
                             )
                             HorizontalDivider(
                                 color = HairlineGray.copy(alpha = 0.7f),
@@ -354,7 +356,8 @@ private fun CommentCardItem(
     accentColor: Color,
     onToggleDecisor: () -> Unit,
     onOpenReply: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    onAnalyze: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         // Author row: Avatar + Name + Time
@@ -414,8 +417,22 @@ private fun CommentCardItem(
                 text = " · ${comment.timeAgo}",
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
                 color = InkMuted,
-                maxLines = 1
+                maxLines = 1,
+                modifier = Modifier.weight(1f, fill = false)
             )
+            IconButton(
+                onClick = onAnalyze,
+                modifier = Modifier
+                    .size(26.dp)
+                    .testTag("analyze_comment_${comment.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AutoAwesome,
+                    contentDescription = "Analisar comentário com IA",
+                    tint = accentColor,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(4.dp))

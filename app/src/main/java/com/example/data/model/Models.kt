@@ -132,3 +132,20 @@ data class ExternalFoodRecord(
     val nutriScore: String?,
     val imageUrl: String?
 )
+
+data class ChatMessage(
+    val id: String,
+    val isFromUser: Boolean,
+    val text: String,
+    val imageUri: String? = null,
+    val timestampLabel: String,
+    val possibleCauses: List<String> = emptyList(),
+    val accuracyPercent: Int? = null,
+    val recommendations: List<String> = emptyList()
+)
+
+data class LiveCameraRecognition(
+    val foodName: String,
+    val confidencePercent: Int,
+    val ingredientChips: List<Pair<String, String>>
+)
