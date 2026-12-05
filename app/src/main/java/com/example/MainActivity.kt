@@ -4,10 +4,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.example.ui.components.CreditsDepositModal
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CameraScannerScreen
 import com.example.ui.screens.ChatAiScreen
@@ -34,6 +37,7 @@ class MainActivity : ComponentActivity() {
             EscanearAlimentoTheme {
                 val navController = rememberNavController()
                 val scanViewModel: ScanViewModel = viewModel()
+                val uiState by scanViewModel.uiState.collectAsStateWithLifecycle()
 
                 NavHost(
                     navController = navController,
@@ -90,6 +94,26 @@ class MainActivity : ComponentActivity() {
                             onBack = { navController.popBackStack() }
                         )
                     }
+                }
+
+                if (uiState.showCreditsModal) {
+                    CreditsDepositModal(
+                        currentCredits = uiState.session.credits,
+                        isAuthenticated = uiState.session.isAuthenticated,
+                        packages = uiState.creditPackages,
+                        selectedPackageId = uiState.selectedPackageId,
+                        paymentState = uiState.pixPaymentState,
+                        transactions = uiState.creditTransactions,
+                        onSelectPackage = scanViewModel::selectCreditPackage,
+                        onGeneratePix = scanViewModel::initiatePixPayment,
+                        onCheckStatusNow = scanViewModel::checkPixStatusManually,
+                        onResetPayment = scanViewModel::resetPixPaymentFlow,
+                        onNavigateToAuth = {
+                            scanViewModel.closeCreditsModal()
+                            navController.navigate(AppRoutes.ROUTE_AUTH)
+                        },
+                        onDismiss = scanViewModel::closeCreditsModal
+                    )
                 }
             }
         }

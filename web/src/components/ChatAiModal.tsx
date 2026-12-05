@@ -20,6 +20,8 @@ import type { ChatMessage } from '../types';
 interface ChatAiModalProps {
   messages: ChatMessage[];
   isThinking: boolean;
+  credits?: number;
+  onOpenCredits?: () => void;
   onSendMessage: (text: string, imageFile?: File | null) => void;
   onNavigateTab: (tab: 'feed' | 'explore' | 'meals' | 'profile') => void;
   onClose: () => void;
@@ -28,6 +30,8 @@ interface ChatAiModalProps {
 export const ChatAiModal: React.FC<ChatAiModalProps> = ({
   messages,
   isThinking,
+  credits = 50,
+  onOpenCredits,
   onSendMessage,
   onNavigateTab,
   onClose
@@ -70,7 +74,14 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
             <ArrowLeft className="h-5 w-5 text-gray-900" />
           </button>
           <h2 className="font-display text-lg font-bold text-gray-900">Chat com IA</h2>
-          <div className="w-10" />
+          <button
+            onClick={onOpenCredits}
+            className="flex items-center gap-1 rounded-full border border-green-200 bg-green-50 px-2.5 py-1 text-xs font-extrabold text-[#1F8A4C] hover:bg-green-100"
+            title="Adicionar créditos via PIX"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>{credits}</span>
+          </button>
         </header>
 
         {/* Messages */}

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,15 +30,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
@@ -211,12 +213,47 @@ fun ScanFoodScreen(
                             text = stringResource(R.string.app_name),
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 19.sp
+                                fontSize = 18.sp
                             ),
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
                     actions = {
+                        Surface(
+                            onClick = { viewModel.openCreditsModal() },
+                            shape = RoundedCornerShape(50),
+                            color = PositiveGreenSoft,
+                            border = BorderStroke(1.dp, PositiveGreen.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .padding(end = 2.dp)
+                                .testTag("credits_deposit_chip")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AccountBalanceWallet,
+                                    contentDescription = "Créditos de IA",
+                                    tint = PositiveGreenDark,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "${state.session.credits}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = PositiveGreenDark
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "Depositar créditos via PIX",
+                                    tint = PositiveGreenDark,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = onNavigateToCamera,
                             modifier = Modifier.testTag("camera_scan_button")
@@ -242,6 +279,14 @@ fun ScanFoodScreen(
                                 expanded = menuExpanded,
                                 onDismissRequest = { menuExpanded = false }
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Depositar Créditos (PIX · Saldo: ${state.session.credits})") },
+                                    leadingIcon = { Icon(Icons.Filled.AccountBalanceWallet, null, tint = PositiveGreen) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        viewModel.openCreditsModal()
+                                    }
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Tirar foto (Câmera)") },
                                     leadingIcon = { Icon(Icons.Filled.CameraAlt, null) },
@@ -408,9 +453,14 @@ fun ScanFoodScreen(
                 }
             }
         ) { innerPadding ->
-            // TikTok-style VerticalPager: each page is a distinct user food scan post
+            // TikTok-style VerticalPager: fluid single-gesture post switching (no competing verticalScroll)
             VerticalPager(
                 state = pagerState,
+                beyondViewportPageCount = 1,
+                flingBehavior = PagerDefaults.flingBehavior(
+                    state = pagerState,
+                    snapPositionalThreshold = 0.15f
+                ),
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -422,17 +472,21 @@ fun ScanFoodScreen(
                 val pageSimilar = if (isActivePage) state.similarPhotos else bundle.similarPhotos
                 val pageComments = if (isActivePage) state.visibleComments else bundle.comments.take(3)
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState()),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter
                 ) {
+                    val pageHeight = maxHeight
+                    val alignedCardHeight = (pageHeight * 0.36f).coerceIn(208.dp, 286.dp)
+                    val similarThumbSize = if (pageHeight < 650.dp) 62.dp else 72.dp
+                    val decisionBtnHeight = if (pageHeight < 650.dp) 48.dp else 52.dp
+
                     Column(
                         modifier = Modifier
                             .widthIn(max = 640.dp)
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp)
+                            .fillMaxSize()
+                            .padding(horizontal = 14.dp, vertical = 2.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
                         // In-app Cloudflare AI Scientific Cross-Analysis Notification Banner
                         AnimatedVisibility(visible = isActivePage && state.aiCrossNotification != null) {
@@ -604,197 +658,209 @@ fun ScanFoodScreen(
 
                         Spacer(modifier = Modifier.height(6.dp))
 
-                        // 3. Featured Photo (left) + Overlaid Bordered Comment Column (right)
-                        // Strictly stops BEFORE "Fotos similares"
-                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                            val totalWidth = maxWidth
-                            val photoWidth = totalWidth * 0.51f
-                            val panelWidth = totalWidth * 0.54f
+                        // 3. Integrated Side-by-Side Row: Food Photo (left) + Aligned Comment Card (right)
+                        // Exact same top Y and exact same height!
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(alignedCardHeight),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            // Left: Food Photo + "JÁ COMI" & "Deixe seu comentário..."
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.47f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { showAiDetailDialog = true }
+                            ) {
+                                FoodImageContent(
+                                    imageUrl = pageFood.imageUrl,
+                                    localUri = pageFood.localUri,
+                                    localDrawableRes = pageFood.localDrawableRes,
+                                    contentDescription = stringResource(R.string.cd_food_photo),
+                                    modifier = Modifier.fillMaxSize()
+                                )
 
-                            Box(modifier = Modifier.fillMaxWidth()) {
-                                // Left: Food Photo + "JÁ COMI" & "Deixe seu comentário..."
-                                Box(
+                                // Analyze Image icon pill on main photo (5 credits)
+                                Surface(
+                                    onClick = {
+                                        viewModel.openChatForPostImage(onAuthorized = onNavigateToChatAi)
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    color = Color.Black.copy(alpha = 0.65f),
+                                    border = BorderStroke(1.dp, SurfaceWhite.copy(alpha = 0.45f)),
                                     modifier = Modifier
-                                        .width(photoWidth)
-                                        .height(306.dp)
-                                        .padding(top = 14.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .clickable { showAiDetailDialog = true }
+                                        .align(Alignment.TopStart)
+                                        .padding(7.dp)
+                                        .testTag("analyze_post_image_button")
                                 ) {
-                                    FoodImageContent(
-                                        imageUrl = pageFood.imageUrl,
-                                        localUri = pageFood.localUri,
-                                        localDrawableRes = pageFood.localDrawableRes,
-                                        contentDescription = stringResource(R.string.cd_food_photo),
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-
-                                    // Analyze Image icon pill on main photo
-                                    Surface(
-                                        onClick = {
-                                            viewModel.openChatForPostImage()
-                                            onNavigateToChatAi()
-                                        },
-                                        shape = RoundedCornerShape(50),
-                                        color = Color.Black.copy(alpha = 0.65f),
-                                        border = BorderStroke(1.dp, SurfaceWhite.copy(alpha = 0.45f)),
-                                        modifier = Modifier
-                                            .align(Alignment.TopStart)
-                                            .padding(8.dp)
-                                            .testTag("analyze_post_image_button")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.AutoAwesome,
-                                                contentDescription = "Analisar imagem com IA",
-                                                tint = SurfaceWhite,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = "Analisar IA",
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 10.sp
-                                                ),
-                                                color = SurfaceWhite
-                                            )
-                                        }
-                                    }
-
-                                    if (state.isScanningPhoto && isActivePage) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(Color.Black.copy(alpha = 0.45f)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                CircularProgressIndicator(color = SurfaceWhite, modifier = Modifier.size(32.dp))
-                                                Spacer(modifier = Modifier.height(6.dp))
-                                                Text(
-                                                    text = "Analisando via IA...",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = SurfaceWhite
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    // Bottom overlaid row inside photo: "JÁ COMI" + "Deixe seu comentário..."
                                     Row(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .fillMaxWidth()
-                                            .background(Color.Black.copy(alpha = 0.28f))
-                                            .padding(horizontal = 6.dp, vertical = 8.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Surface(
-                                            onClick = {
-                                                commentDialogIsAlreadyAte = true
-                                                showCommentDialog = true
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = SurfaceWhite.copy(alpha = 0.94f),
-                                            modifier = Modifier.testTag("already_ate_button")
-                                        ) {
-                                            Text(
-                                                text = stringResource(R.string.already_ate),
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 10.sp
-                                                ),
-                                                color = InkPrimary,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 7.dp)
-                                            )
-                                        }
+                                        Icon(
+                                            imageVector = Icons.Filled.AutoAwesome,
+                                            contentDescription = "Analisar imagem com IA",
+                                            tint = SurfaceWhite,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Analisar IA",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 10.sp
+                                            ),
+                                            color = SurfaceWhite
+                                        )
+                                    }
+                                }
 
-                                        Surface(
-                                            onClick = {
-                                                commentDialogIsAlreadyAte = false
-                                                showCommentDialog = true
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = SurfaceWhite.copy(alpha = 0.94f),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .testTag("leave_comment_button")
-                                        ) {
+                                if (state.isScanningPhoto && isActivePage) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black.copy(alpha = 0.45f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            CircularProgressIndicator(color = SurfaceWhite, modifier = Modifier.size(28.dp))
+                                            Spacer(modifier = Modifier.height(6.dp))
                                             Text(
-                                                text = stringResource(R.string.leave_comment_hint),
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                color = InkMuted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 7.dp)
+                                                text = "Publicando...",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SurfaceWhite
                                             )
                                         }
                                     }
                                 }
 
-                                // Right: Overlaid scrollable comment column; clicking "ver mais" opens Comments Modal!
-                                OverlaidCommentColumn(
-                                    category = state.selectedCategory,
-                                    comments = pageComments,
-                                    isExpanded = false,
-                                    onToggleExpand = { viewModel.openCommentsModal() },
-                                    onToggleDecisor = viewModel::toggleDecisor,
-                                    onOpenReply = { target ->
-                                        replyTarget = target
-                                        replyDraft = ""
-                                    },
-                                    onShareComment = { comment ->
-                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(
-                                                Intent.EXTRA_TEXT,
-                                                "${pageFood.name} — ${comment.authorName}: \"${comment.text}\" (via Escanear Alimento)"
-                                            )
-                                        }
-                                        context.startActivity(Intent.createChooser(shareIntent, "Compartilhar comentário"))
-                                    },
-                                    onAnalyzeComment = { comment ->
-                                        viewModel.openChatForComment(comment)
-                                        onNavigateToChatAi()
-                                    },
-                                    onOpenAiAnalysis = {
-                                        viewModel.openChatForPostImage()
-                                        onNavigateToChatAi()
-                                    },
+                                // Bottom overlaid row inside photo: "JÁ COMI" + "Deixe seu comentário..."
+                                Row(
                                     modifier = Modifier
-                                        .width(panelWidth)
-                                        .align(Alignment.TopEnd)
+                                        .align(Alignment.BottomStart)
+                                        .fillMaxWidth()
+                                        .background(Color.Black.copy(alpha = 0.30f))
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        onClick = {
+                                            commentDialogIsAlreadyAte = true
+                                            showCommentDialog = true
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = SurfaceWhite.copy(alpha = 0.94f),
+                                        modifier = Modifier.testTag("already_ate_button")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.already_ate),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 9.5.sp
+                                            ),
+                                            color = InkPrimary,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                                        )
+                                    }
+
+                                    Surface(
+                                        onClick = {
+                                            commentDialogIsAlreadyAte = false
+                                            showCommentDialog = true
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = SurfaceWhite.copy(alpha = 0.94f),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("leave_comment_button")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.leave_comment_hint),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                            color = InkMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Right: Integrated Comment Card aligned flush at top & bottom with the photo
+                            OverlaidCommentColumn(
+                                category = state.selectedCategory,
+                                comments = pageComments,
+                                isExpanded = false,
+                                onToggleExpand = { viewModel.openCommentsModal() },
+                                onToggleDecisor = viewModel::toggleDecisor,
+                                onOpenReply = { target ->
+                                    replyTarget = target
+                                    replyDraft = ""
+                                },
+                                onShareComment = { comment ->
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(
+                                            Intent.EXTRA_TEXT,
+                                            "${pageFood.name} — ${comment.authorName}: \"${comment.text}\" (via Escanear Alimento)"
+                                        )
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Compartilhar comentário"))
+                                },
+                                onAnalyzeComment = { comment ->
+                                    viewModel.openChatForComment(comment, onAuthorized = onNavigateToChatAi)
+                                },
+                                onOpenAiAnalysis = {
+                                    viewModel.openChatForPostImage(onAuthorized = onNavigateToChatAi)
+                                },
+                                modifier = Modifier
+                                    .weight(0.53f)
+                                    .fillMaxHeight()
+                            )
+                        }
+
+                        // Similarity source pill when photo was matched by similarity
+                        if (pageFood.similarityPercent != null && !pageFood.matchedSimilarFoodName.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = PositiveGreenSoft,
+                                border = BorderStroke(0.8.dp, PositiveGreen.copy(alpha = 0.4f)),
+                                modifier = Modifier.padding(top = 4.dp)
+                            ) {
+                                Text(
+                                    text = "${pageFood.similarityPercent}% similar · Comentários reais de ${pageFood.matchedSimilarFoodName}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp),
+                                    color = PositiveGreenDark,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                                 )
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(10.dp))
-
                         // 4. Horizontal Gallery: "Fotos similares" (i)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
                         ) {
                             Text(
                                 text = stringResource(R.string.similar_photos),
-                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.5.sp),
                                 color = InkPrimary
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             IconButton(
                                 onClick = { showSimilarInfoDialog = true },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(26.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Info,
                                     contentDescription = stringResource(R.string.cd_similar_info),
                                     tint = InkSecondary,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.weight(1f))
@@ -808,16 +874,14 @@ fun ScanFoodScreen(
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(6.dp))
-
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(end = 6.dp)
                         ) {
                             items(pageSimilar, key = { it.id }) { photo ->
                                 Box(
                                     modifier = Modifier
-                                        .size(76.dp)
+                                        .size(similarThumbSize)
                                         .clip(RoundedCornerShape(12.dp))
                                         .border(
                                             width = if (photo.isSelected) 2.dp else 1.dp,
@@ -863,7 +927,7 @@ fun ScanFoodScreen(
                                     color = ChipSurface,
                                     border = BorderStroke(1.dp, HairlineGray),
                                     modifier = Modifier
-                                        .size(76.dp)
+                                        .size(similarThumbSize)
                                         .testTag("add_similar_photo_tile")
                                 ) {
                                     Column(
@@ -875,20 +939,18 @@ fun ScanFoodScreen(
                                             imageVector = Icons.Filled.AddAPhoto,
                                             contentDescription = stringResource(R.string.cd_camera),
                                             tint = InkSecondary,
-                                            modifier = Modifier.size(22.dp)
+                                            modifier = Modifier.size(20.dp)
                                         )
-                                        Spacer(modifier = Modifier.height(3.dp))
+                                        Spacer(modifier = Modifier.height(2.dp))
                                         Text(
                                             text = "Nova foto",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                                             color = InkSecondary
                                         )
                                     }
                                 }
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(10.dp))
 
                         // 5. Timer "00:18 · 27 comentários" (tapping comments opens Comments Modal!)
                         val minutes = if (isActivePage) state.elapsedSeconds / 60 else 0
@@ -903,7 +965,7 @@ fun ScanFoodScreen(
                                 imageVector = Icons.Outlined.AccessTime,
                                 contentDescription = null,
                                 tint = InkSecondary,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
@@ -954,16 +1016,13 @@ fun ScanFoodScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(10.dp))
-
                         // 6. Big question: "Você consumiria este alimento? Decida agora!"
                         Text(
                             text = stringResource(R.string.decision_prompt),
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = InkPrimary
+                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = InkPrimary,
+                            maxLines = 2
                         )
-
-                        Spacer(modifier = Modifier.height(10.dp))
 
                         // 7. Big Decision Buttons: BOM PARA MIM (green) & RUIM PARA MIM (red)
                         Row(
@@ -981,7 +1040,7 @@ fun ScanFoodScreen(
                                 border = BorderStroke(1.5.dp, PositiveGreen),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(54.dp)
+                                    .height(decisionBtnHeight)
                                     .testTag("btn_good_for_me")
                             ) {
                                 Row(
@@ -993,12 +1052,12 @@ fun ScanFoodScreen(
                                         imageVector = Icons.Filled.VerifiedUser,
                                         contentDescription = null,
                                         tint = if (isGoodSelected) SurfaceWhite else PositiveGreen,
-                                        modifier = Modifier.size(22.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = stringResource(R.string.good_for_me),
-                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                                         color = if (isGoodSelected) SurfaceWhite else PositiveGreenDark,
                                         maxLines = 1
                                     )
@@ -1012,7 +1071,7 @@ fun ScanFoodScreen(
                                 border = BorderStroke(1.5.dp, CriticalRed),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(54.dp)
+                                    .height(decisionBtnHeight)
                                     .testTag("btn_bad_for_me")
                             ) {
                                 Row(
@@ -1024,12 +1083,12 @@ fun ScanFoodScreen(
                                         imageVector = Icons.Filled.Shield,
                                         contentDescription = null,
                                         tint = if (isBadSelected) SurfaceWhite else CriticalRed,
-                                        modifier = Modifier.size(22.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = stringResource(R.string.bad_for_me),
-                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                                         color = if (isBadSelected) SurfaceWhite else CriticalRedDark,
                                         maxLines = 1
                                     )
@@ -1037,23 +1096,21 @@ fun ScanFoodScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(12.dp))
-
                         // 8. Footer quick allergy/preference question
                         state.currentQuestion?.let { question ->
                             Surface(
                                 onClick = { showQuestionDialog = true },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 color = SurfaceWhite,
                                 border = BorderStroke(1.dp, HairlineGray),
-                                shadowElevation = 2.dp,
+                                shadowElevation = 1.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(bottom = 24.dp)
+                                    .padding(bottom = 4.dp)
                                     .testTag("footer_question_card")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(
@@ -1140,8 +1197,7 @@ fun ScanFoodScreen(
             },
             onAnalyzeComment = { comment ->
                 viewModel.closeCommentsModal()
-                viewModel.openChatForComment(comment)
-                onNavigateToChatAi()
+                viewModel.openChatForComment(comment, onAuthorized = onNavigateToChatAi)
             },
             onNavigateToFeed = { viewModel.closeCommentsModal() },
             onNavigateToLists = onNavigateToLists,
@@ -1156,7 +1212,7 @@ fun ScanFoodScreen(
         )
     }
 
-    // --- Dialog: Leave Comment / Já Comi ---
+    // --- Dialog: Leave Comment / Já Comi (Credit-free!) ---
     if (showCommentDialog) {
         AlertDialog(
             onDismissRequest = { showCommentDialog = false },
@@ -1169,7 +1225,7 @@ fun ScanFoodScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "A IA da Cloudflare cruzará seu relato com os ingredientes de ${state.currentFood.name} e enviará uma explicação científica.",
+                        text = "Seu relato sobre ${state.currentFood.name} será publicado gratuitamente na comunidade. Use o ícone de IA ao lado do comentário se quiser análise científica.",
                         style = MaterialTheme.typography.bodySmall,
                         color = InkMuted
                     )
@@ -1197,7 +1253,7 @@ fun ScanFoodScreen(
                     enabled = commentDraft.isNotBlank() && !state.isSubmittingComment,
                     modifier = Modifier.testTag("submit_comment_button")
                 ) {
-                    Text("Enviar e Analisar")
+                    Text("Publicar")
                 }
             },
             dismissButton = {

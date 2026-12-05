@@ -46,6 +46,7 @@ class SessionPreferencesStore(private val context: Context) {
         val ACCESS_TOKEN = stringPreferencesKey("access_token")
         val REFRESH_TOKEN = stringPreferencesKey("refresh_token")
         val USER_POINTS = intPreferencesKey("user_points")
+        val USER_CREDITS = intPreferencesKey("user_credits")
         val DECISOR_IDS = stringSetPreferencesKey("decisor_comment_ids")
         val LIKED_COMMENT_IDS = stringSetPreferencesKey("liked_comment_ids")
         val LIKED_POST_IDS = stringSetPreferencesKey("liked_post_ids")
@@ -60,7 +61,8 @@ class SessionPreferencesStore(private val context: Context) {
             displayName = prefs[Keys.DISPLAY_NAME] ?: "Você",
             accessToken = prefs[Keys.ACCESS_TOKEN] ?: "",
             refreshToken = prefs[Keys.REFRESH_TOKEN] ?: "",
-            points = prefs[Keys.USER_POINTS] ?: 0
+            points = prefs[Keys.USER_POINTS] ?: 0,
+            credits = prefs[Keys.USER_CREDITS] ?: 50
         )
     }
 
@@ -108,6 +110,7 @@ class SessionPreferencesStore(private val context: Context) {
             prefs[Keys.ACCESS_TOKEN] = session.accessToken
             prefs[Keys.REFRESH_TOKEN] = session.refreshToken
             prefs[Keys.USER_POINTS] = session.points
+            prefs[Keys.USER_CREDITS] = session.credits
         }
     }
 
@@ -118,7 +121,27 @@ class SessionPreferencesStore(private val context: Context) {
             prefs.remove(Keys.ACCESS_TOKEN)
             prefs.remove(Keys.REFRESH_TOKEN)
             prefs[Keys.DISPLAY_NAME] = "Você"
+            prefs[Keys.USER_CREDITS] = 50
         }
+    }
+
+    suspend fun updateCredits(newCredits: Int) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.USER_CREDITS] = maxOf(0, newCredits)
+        }
+    }
+
+    suspend fun consumeCreditsLocally(cost: Int): Int? {
+        var remaining: Int? = null
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.USER_CREDITS] ?: 50
+            if (current >= cost) {
+                val updated = current - cost
+                prefs[Keys.USER_CREDITS] = updated
+                remaining = updated
+            }
+        }
+        return remaining
     }
 
     suspend fun addPoints(delta: Int) {

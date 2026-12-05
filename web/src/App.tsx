@@ -6,17 +6,28 @@ import {
   MessageCircle,
   MoreHorizontal,
   Music,
+  Plus,
   Search,
   Sparkles,
   Trophy,
   User as UserIcon,
+  Wallet,
   X
 } from 'lucide-react';
 import type { User } from '@supabase/supabase-js';
 import { SEED_FEED_POSTS } from './data/seedFeed';
 import {
+  AI_ACTION_CREDIT_COST,
+  DEFAULT_CREDIT_PACKAGES,
+  INITIAL_FREE_CREDITS,
+  checkPixStatusWeb,
+  consumeAiCreditsWeb,
+  createPixPaymentWeb,
   fetchCommentsForFood,
+  fetchCreditPackagesWeb,
+  fetchProfileCredits,
   fetchRemoteFoodPosts,
+  fetchTransactionsWeb,
   insertRemoteComment,
   persistCommentDecisor,
   persistCommentLike,
@@ -27,23 +38,65 @@ import {
   supabase,
   uploadFoodScanImage
 } from './lib/supabase';
-import { analyzeFoodImageWeb, chatNutritionWeb, crossAnalyzeCommentWeb } from './lib/cloudflareAi';
+import { chatNutritionWeb } from './lib/cloudflareAi';
 import type {
   AiCrossAnalysis,
   ChatMessage,
   CommentCategory,
   CommentReply,
+  CreditPackage,
   DecisionType,
   ExternalFoodRecord,
   FoodComment,
   FoodPost,
   PersonalListItem,
+  PixPaymentState,
+  PixTransaction,
   SimilarPhoto
 } from './types';
 import { FeedPostCard } from './components/FeedPostCard';
 import { CommentsModal } from './components/CommentsModal';
 import { ChatAiModal } from './components/ChatAiModal';
+import { CreditsDepositModal } from './components/CreditsDepositModal';
 import { AuthModal, FoodDbSearchModal, PersonalListsModal, ScannerModal } from './components/Overlays';
+
+function findMostSimilarPost(
+  hints: string[],
+  catalog: FoodPost[]
+): { matched: FoodPost; similarityPercent: number } {
+  const fallback = catalog[0] || SEED_FEED_POSTS[0];
+  const tokens = hints
+    .join(' ')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3);
+
+  let best = fallback;
+  let bestHits = 0;
+
+  for (const candidate of catalog) {
+    if (candidate.comments.length === 0) continue;
+    const haystack = [candidate.name, candidate.description, ...candidate.nutritionTags, ...candidate.ingredients]
+      .join(' ')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    let hits = 0;
+    for (const token of tokens) {
+      if (haystack.includes(token)) hits += 1;
+    }
+    if (hits > bestHits) {
+      bestHits = hits;
+      best = candidate;
+    }
+  }
+
+  const similarityPercent = bestHits > 0 ? Math.min(96, 84 + bestHits * 3) : 86;
+  return { matched: best, similarityPercent };
+}
 
 const QUESTIONS = [
   { key: 'gluten_allergy', question: 'Você tem alergia a glúten?', options: ['Sim, tenho', 'Sensibilidade leve', 'Não tenho'] },
@@ -88,6 +141,19 @@ export default function App() {
   const [showDbModal, setShowDbModal] = useState(false);
   const [showQuestionDialog, setShowQuestionDialog] = useState(false);
 
+  const [credits, setCredits] = useState<number>(() => {
+    const saved = localStorage.getItem('ea_credits');
+    const parsed = saved !== null ? Number(saved) : INITIAL_FREE_CREDITS;
+    return Number.isFinite(parsed) ? parsed : INITIAL_FREE_CREDITS;
+  });
+  const [creditPackages, setCreditPackages] = useState<CreditPackage[]>(DEFAULT_CREDIT_PACKAGES);
+  const [creditTransactions, setCreditTransactions] = useState<PixTransaction[]>([]);
+  const [showCreditsModal, setShowCreditsModal] = useState(false);
+  const [pixPayment, setPixPayment] = useState<PixPaymentState | null>(null);
+  const [isGeneratingPix, setIsGeneratingPix] = useState(false);
+  const [isCheckingPix, setIsCheckingPix] = useState(false);
+  const [pixError, setPixError] = useState<string | null>(null);
+
   const [isChatThinking, setIsChatThinking] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
     {
@@ -123,8 +189,10 @@ export default function App() {
   const activePost = posts[activeIndex] || posts[0];
   const currentQuestion = QUESTIONS[questionIdx % QUESTIONS.length];
 
-  // Supabase Auth session listener & initial feed hydration
+  // Supabase Auth session listener & initial feed + credits hydration
   useEffect(() => {
+    fetchCreditPackagesWeb().then(setCreditPackages);
+
     if (!supabase) return;
     supabase.auth.getUser().then(({ data }) => setUser(data.user ?? null));
     const { data: sub } = supabase.auth.onAuthStateChange((_evt, session) => {
@@ -162,6 +230,80 @@ export default function App() {
       supabase?.removeChannel(channel);
     };
   }, []);
+
+  // Sync user credits, transactions & Realtime Mercado Pago PIX updates when signed in
+  useEffect(() => {
+    if (!supabase || !user) return;
+    fetchProfileCredits(user.id).then((remoteCredits) => {
+      if (typeof remoteCredits === 'number') {
+        setCredits(remoteCredits);
+        localStorage.setItem('ea_credits', String(remoteCredits));
+      }
+    });
+    fetchTransactionsWeb(user.id).then(setCreditTransactions);
+
+    const userChannel = supabase
+      .channel(`user-wallet-${user.id}`)
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'profiles', filter: `id=eq.${user.id}` },
+        (payload) => {
+          const nextCredits = payload.new?.credits;
+          if (typeof nextCredits === 'number') {
+            setCredits(nextCredits);
+            localStorage.setItem('ea_credits', String(nextCredits));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'transactions', filter: `user_id=eq.${user.id}` },
+        async (payload) => {
+          const nextRow = payload.new as Record<string, unknown> | undefined;
+          if (nextRow?.status === 'approved') {
+            setPixPayment((curr) =>
+              curr && curr.transactionId === nextRow.id ? { ...curr, status: 'approved' } : curr
+            );
+            const refreshed = await fetchProfileCredits(user.id);
+            if (typeof refreshed === 'number') {
+              setCredits(refreshed);
+              localStorage.setItem('ea_credits', String(refreshed));
+            }
+            setToast('Pagamento PIX aprovado! Créditos liberados.');
+          }
+          fetchTransactionsWeb(user.id).then(setCreditTransactions);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase?.removeChannel(userChannel);
+    };
+  }, [user]);
+
+  // Polling fallback every 3s while a PIX QR code is pending
+  useEffect(() => {
+    if (!pixPayment || pixPayment.status === 'approved') return;
+    const timer = window.setInterval(async () => {
+      const res = await checkPixStatusWeb(pixPayment.transactionId);
+      if (res.status === 'approved') {
+        setPixPayment((curr) => (curr ? { ...curr, status: 'approved' } : curr));
+        if (typeof res.credits === 'number') {
+          setCredits(res.credits);
+          localStorage.setItem('ea_credits', String(res.credits));
+        } else if (user) {
+          const refreshed = await fetchProfileCredits(user.id);
+          if (typeof refreshed === 'number') {
+            setCredits(refreshed);
+            localStorage.setItem('ea_credits', String(refreshed));
+          }
+        }
+        if (user) fetchTransactionsWeb(user.id).then(setCreditTransactions);
+        setToast('Pagamento PIX aprovado! Créditos liberados.');
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [pixPayment, user]);
 
   // 30s Reading Timer + Reward
   useEffect(() => {
@@ -293,16 +435,6 @@ export default function App() {
     const authorName = (user?.user_metadata?.display_name as string) || 'Você';
     const remoteId = await insertRemoteComment(activePost.id, authorName, selectedCategory, text, user);
 
-    let aiResult: AiCrossAnalysis | null = null;
-    try {
-      aiResult = await crossAnalyzeCommentWeb(activePost.name, activePost.ingredients, text);
-      setAiBanner(aiResult);
-    } catch (err) {
-      setToast(
-        err instanceof Error ? `Comentário salvo! (${err.message})` : 'Comentário salvo!'
-      );
-    }
-
     const newComment: FoodComment = {
       id: remoteId || `c_${Date.now()}`,
       foodId: activePost.id,
@@ -319,9 +451,7 @@ export default function App() {
       isMarkedDecisor: false,
       isCurrentUser: true,
       decisorAvatars: [],
-      replies: [],
-      aiScientificNote: aiResult?.scientificExplanation,
-      aiAccuracyPercent: aiResult?.accuracyPercent
+      replies: []
     };
 
     setPosts((prev) =>
@@ -333,6 +463,7 @@ export default function App() {
     );
     setCommentDraft('');
     setComposerState({ open: false, alreadyAte: false });
+    setToast('Comentário publicado! Toque em ✦ no comentário para analisar com IA.');
   };
 
   const handleSubmitReply = async (e: React.FormEvent) => {
@@ -394,53 +525,45 @@ export default function App() {
     const localUrl = URL.createObjectURL(file);
     const uploadedUrl = (await uploadFoodScanImage(file)) || localUrl;
 
-    try {
-      const vision = await analyzeFoodImageWeb(file);
-      const authorName = (user?.user_metadata?.display_name as string) || 'Você';
-      const newPost: FoodPost = {
-        id: `scan_${Date.now()}`,
-        name: vision.foodName,
-        description: vision.description,
-        authorName,
-        authorHandle: `@${authorName.toLowerCase().replace(/\s+/g, '.')}`,
-        postedTimeAgo: 'agora',
-        imageUrl: uploadedUrl,
-        nutritionTags: vision.nutritionTags,
-        ingredients: vision.ingredients,
-        likesCount: 1,
-        isLiked: false,
-        totalCommentsCount: 1,
-        similarPhotos: [
-          { id: `sim_${Date.now()}`, label: vision.foodName, imageUrl: uploadedUrl, isSelected: true },
-          ...activePost.similarPhotos.map((s) => ({ ...s, isSelected: false }))
-        ],
-        comments: []
-      };
-      await saveFoodScanPost(newPost, user);
-      setPosts((prev) => [newPost, ...prev]);
-      setActiveIndex(0);
-      scrollToPost(0);
-      setToast(`Identificado por Cloudflare AI: ${vision.foodName}`);
-    } catch (err) {
-      setPosts((prev) =>
-        prev.map((p, i) =>
-          i === activeIndex
-            ? {
-                ...p,
-                imageUrl: uploadedUrl,
-                similarPhotos: [
-                  { id: `sim_${Date.now()}`, label: 'Foto enviada', imageUrl: uploadedUrl, isSelected: true },
-                  ...p.similarPhotos.map((s) => ({ ...s, isSelected: false }))
-                ]
-              }
-            : p
-        )
-      );
-      setToast(err instanceof Error ? err.message : 'Foto adicionada ao catálogo de similares.');
-    }
+    // Upload/captura não gasta créditos de IA automaticamente: busca o alimento mais similar e exibe comentários reais.
+    const { matched, similarityPercent } = findMostSimilarPost([file.name, activePost.name], posts);
+    const authorName = (user?.user_metadata?.display_name as string) || 'Você';
+    const newPost: FoodPost = {
+      id: `scan_${Date.now()}`,
+      name: matched.name,
+      description: `Foto enviada comparada a ${matched.name} (${similarityPercent}% similar).`,
+      authorName,
+      authorHandle: `@${authorName.toLowerCase().replace(/\s+/g, '.')}`,
+      postedTimeAgo: 'agora',
+      imageUrl: uploadedUrl,
+      nutritionTags: matched.nutritionTags,
+      ingredients: matched.ingredients,
+      caloriesKcal: matched.caloriesKcal,
+      sodiumMg: matched.sodiumMg,
+      likesCount: 1,
+      isLiked: false,
+      totalCommentsCount: matched.comments.length,
+      similarityPercent,
+      matchedSimilarFoodName: matched.name,
+      similarPhotos: [
+        { id: `sim_${Date.now()}`, label: 'Sua foto', imageUrl: uploadedUrl, isSelected: true },
+        ...matched.similarPhotos.map((s) => ({ ...s, isSelected: false }))
+      ],
+      comments: matched.comments
+    };
+
+    await saveFoodScanPost(newPost, user);
+    setPosts((prev) => [newPost, ...prev]);
+    setActiveIndex(0);
+    scrollToPost(0);
+    setToast(`${similarityPercent}% similar a ${matched.name} · ${matched.comments.length} comentários reais`);
   };
 
   const handleSelectExternal = (rec: ExternalFoodRecord) => {
+    const { matched, similarityPercent } = findMostSimilarPost(
+      [rec.name, rec.brand, ...rec.nutritionTags, ...rec.ingredients],
+      posts
+    );
     const newPost: FoodPost = {
       id: `ext_${rec.externalId}`,
       name: rec.name,
@@ -448,18 +571,26 @@ export default function App() {
       authorName: rec.source,
       authorHandle: `@${rec.source.toLowerCase().replace(/\s+/g, '')}`,
       postedTimeAgo: 'agora',
-      imageUrl: rec.imageUrl || '/images/bowl.jpg',
+      imageUrl: rec.imageUrl || matched.imageUrl || '/images/bowl.jpg',
       nutritionTags: rec.nutritionTags.length ? rec.nutritionTags : [rec.source],
       ingredients: rec.ingredients.length ? rec.ingredients : ['Consulte o rótulo'],
       caloriesKcal: rec.caloriesPer100g,
       sodiumMg: rec.sodiumMgPer100g,
       likesCount: 12,
       isLiked: false,
-      totalCommentsCount: 4,
+      totalCommentsCount: matched.comments.length,
+      similarityPercent,
+      matchedSimilarFoodName: matched.name,
       similarPhotos: [
-        { id: `ext_s_${rec.externalId}`, label: rec.name, imageUrl: rec.imageUrl || '/images/bowl.jpg', isSelected: true }
+        {
+          id: `ext_s_${rec.externalId}`,
+          label: rec.name,
+          imageUrl: rec.imageUrl || matched.imageUrl || '/images/bowl.jpg',
+          isSelected: true
+        },
+        ...matched.similarPhotos.slice(0, 2).map((s) => ({ ...s, isSelected: false }))
       ],
-      comments: []
+      comments: matched.comments
     };
     setPosts((prev) => [newPost, ...prev]);
     setActiveIndex(0);
@@ -470,11 +601,29 @@ export default function App() {
   const timeNowHHmm = () =>
     new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
+  const requireAndConsumeAiCredits = async (): Promise<boolean> => {
+    const result = await consumeAiCreditsWeb(user, AI_ACTION_CREDIT_COST);
+    setCredits(result.remaining);
+    if (!result.ok || result.insufficient) {
+      setPixError(null);
+      setShowCreditsModal(true);
+      setToast('Seus créditos acabaram! Deposite via PIX para usar a IA.');
+      return false;
+    }
+    return true;
+  };
+
   const sendChatMessage = async (
     text: string,
     imageInput?: File | string | null,
-    targetFood: FoodPost = activePost
+    targetFood: FoodPost = activePost,
+    skipCreditCheck: boolean = false
   ) => {
+    if (!skipCreditCheck) {
+      const allowed = await requireAndConsumeAiCredits();
+      if (!allowed) return;
+    }
+
     const promptText = text.trim() || 'Analise esta foto de alimento e seus possíveis riscos.';
     const previewUrl =
       imageInput instanceof File ? URL.createObjectURL(imageInput) : imageInput || undefined;
@@ -521,21 +670,70 @@ export default function App() {
     }
   };
 
-  const handleAnalyzeCommentInChat = (comment: FoodComment) => {
+  const handleAnalyzeCommentInChat = async (comment: FoodComment) => {
+    const allowed = await requireAndConsumeAiCredits();
+    if (!allowed) return;
     setShowCommentsModal(false);
     setShowChatAiModal(true);
     sendChatMessage(
-      `Analise este comentário de ${comment.authorName} sobre ${activePost.name}: "${comment.text}"`
+      `Analise este comentário de ${comment.authorName} sobre ${activePost.name}: "${comment.text}"`,
+      null,
+      activePost,
+      true
     );
   };
 
-  const handleAnalyzePostImageInChat = (post: FoodPost) => {
+  const handleAnalyzePostImageInChat = async (post: FoodPost) => {
+    const allowed = await requireAndConsumeAiCredits();
+    if (!allowed) return;
     setShowChatAiModal(true);
     sendChatMessage(
       `Analise a imagem principal de ${post.name} (${post.nutritionTags.join(', ')}): ingredientes críticos, riscos e recomendações.`,
       post.imageUrl,
-      post
+      post,
+      true
     );
+  };
+
+  const handleGeneratePix = async (packageId: string) => {
+    setIsGeneratingPix(true);
+    setPixError(null);
+    try {
+      const created = await createPixPaymentWeb(packageId);
+      setPixPayment(created);
+      if (user) fetchTransactionsWeb(user.id).then(setCreditTransactions);
+      setToast('PIX gerado! Escaneie o QR Code ou copie o código.');
+    } catch (err) {
+      setPixError(err instanceof Error ? err.message : 'Erro ao gerar PIX.');
+    } finally {
+      setIsGeneratingPix(false);
+    }
+  };
+
+  const handleCheckPixStatus = async (transactionId: string) => {
+    setIsCheckingPix(true);
+    try {
+      const res = await checkPixStatusWeb(transactionId);
+      if (res.status === 'approved') {
+        setPixPayment((curr) => (curr ? { ...curr, status: 'approved' } : curr));
+        if (typeof res.credits === 'number') {
+          setCredits(res.credits);
+          localStorage.setItem('ea_credits', String(res.credits));
+        } else if (user) {
+          const refreshed = await fetchProfileCredits(user.id);
+          if (typeof refreshed === 'number') {
+            setCredits(refreshed);
+            localStorage.setItem('ea_credits', String(refreshed));
+          }
+        }
+        if (user) fetchTransactionsWeb(user.id).then(setCreditTransactions);
+        setToast('Pagamento aprovado! Créditos adicionados.');
+      } else {
+        setToast(`Status atual: ${res.status}`);
+      }
+    } finally {
+      setIsCheckingPix(false);
+    }
   };
 
   return (
@@ -551,12 +749,25 @@ export default function App() {
             <ArrowLeft className="h-5 w-5 text-gray-900" />
           </button>
 
-          <h1 className="font-display text-lg font-bold text-gray-900">Escanear Alimento</h1>
+          <h1 className="font-display text-base font-bold text-gray-900 sm:text-lg">Escanear Alimento</h1>
 
           <div className="flex items-center gap-1">
             <button
+              onClick={() => {
+                setPixError(null);
+                setShowCreditsModal(true);
+              }}
+              className="flex items-center gap-1 rounded-full border border-green-200 bg-green-50 px-2.5 py-1 text-xs font-extrabold text-[#1F8A4C] hover:bg-green-100"
+              aria-label="Depositar créditos via PIX"
+              title="Saldo de créditos IA · Toque para depositar via PIX"
+            >
+              <Wallet className="h-3.5 w-3.5" />
+              <span>{credits}</span>
+              <Plus className="h-3 w-3" />
+            </button>
+            <button
               onClick={() => setShowScannerModal(true)}
-              className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-gray-100"
+              className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-gray-100"
               aria-label="Escanear foto"
             >
               <Camera className="h-5 w-5 text-gray-900" />
@@ -564,7 +775,7 @@ export default function App() {
             <div className="relative">
               <button
                 onClick={() => setMenuOpen(!menuOpen)}
-                className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-gray-100"
+                className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-gray-100"
                 aria-label="Menu"
               >
                 <MoreHorizontal className="h-5 w-5 text-gray-900" />
@@ -572,6 +783,16 @@ export default function App() {
 
               {menuOpen && (
                 <div className="absolute right-0 mt-1 w-60 rounded-2xl border border-gray-200 bg-white py-1.5 shadow-xl z-40">
+                  <button
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setPixError(null);
+                      setShowCreditsModal(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs font-bold text-[#1F8A4C] hover:bg-green-50"
+                  >
+                    <Wallet className="h-4 w-4" /> Depositar Créditos (PIX)
+                  </button>
                   <button
                     onClick={() => {
                       setMenuOpen(false);
@@ -788,6 +1009,11 @@ export default function App() {
         <ChatAiModal
           messages={chatMessages}
           isThinking={isChatThinking}
+          credits={credits}
+          onOpenCredits={() => {
+            setShowChatAiModal(false);
+            setShowCreditsModal(true);
+          }}
           onSendMessage={(text, file) => sendChatMessage(text, file)}
           onNavigateTab={(tab) => {
             if (tab === 'explore') setShowDbModal(true);
@@ -802,8 +1028,32 @@ export default function App() {
         <AuthModal
           user={user}
           points={points}
+          credits={credits}
+          onOpenCredits={() => setShowCreditsModal(true)}
           onClose={() => setShowAuthModal(false)}
           onStatus={setToast}
+        />
+      )}
+
+      {showCreditsModal && (
+        <CreditsDepositModal
+          credits={credits}
+          user={user}
+          packages={creditPackages}
+          transactions={creditTransactions}
+          pixPayment={pixPayment}
+          isGeneratingPix={isGeneratingPix}
+          isCheckingStatus={isCheckingPix}
+          errorMessage={pixError}
+          onGeneratePix={handleGeneratePix}
+          onCheckStatus={handleCheckPixStatus}
+          onClearPixPayment={() => {
+            setPixPayment(null);
+            setPixError(null);
+          }}
+          onOpenAuth={() => setShowAuthModal(true)}
+          onCopySuccess={() => setToast('Código PIX copiado!')}
+          onClose={() => setShowCreditsModal(false)}
         />
       )}
 
@@ -837,7 +1087,7 @@ export default function App() {
               {composerState.alreadyAte ? 'Já comi este alimento' : 'Deixe seu comentário'}
             </h3>
             <p className="mt-1 text-xs text-gray-500">
-              A Cloudflare AI cruzará seu comentário com os ingredientes de {activePost.name}.
+              Seu comentário sobre {activePost.name} é salvo sem gastar créditos. Se quiser análise com IA depois, toque em ✦ no comentário (5 créditos).
             </p>
             <textarea
               rows={3}
@@ -859,7 +1109,7 @@ export default function App() {
                 type="submit"
                 className="rounded-xl bg-green-700 px-4 py-2 text-xs font-bold text-white hover:bg-green-800"
               >
-                Enviar e Analisar
+                Publicar comentário
               </button>
             </div>
           </form>

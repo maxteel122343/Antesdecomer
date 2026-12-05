@@ -27,9 +27,11 @@ import { searchFoodDatabasesWeb } from '../lib/foodDatabases';
 export const AuthModal: React.FC<{
   user: User | null;
   points: number;
+  credits: number;
+  onOpenCredits: () => void;
   onClose: () => void;
   onStatus: (msg: string) => void;
-}> = ({ user, points, onClose, onStatus }) => {
+}> = ({ user, points, credits, onOpenCredits, onClose, onStatus }) => {
   const [isRegister, setIsRegister] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -44,7 +46,7 @@ export const AuthModal: React.FC<{
     try {
       if (isRegister) {
         await signUpWeb(email, password, name);
-        onStatus('Conta criada com sucesso!');
+        onStatus('Conta criada com 50 créditos gratuitos!');
       } else {
         await signInWeb(email, password);
         onStatus('Login realizado no Supabase!');
@@ -80,6 +82,25 @@ export const AuthModal: React.FC<{
               ? 'Conectado ao Supabase (Auth, Postgres, Storage, Realtime)'
               : 'Configure VITE_SUPABASE_ANON_KEY no .env para persistência na nuvem.'}
           </span>
+        </div>
+
+        <div className="mt-3 flex items-center justify-between rounded-xl border border-green-200 bg-green-50/70 px-3.5 py-2.5">
+          <div>
+            <p className="text-[11px] font-medium text-green-900/75">Créditos de IA disponíveis</p>
+            <p className="text-sm font-extrabold text-gray-900">
+              {credits} créditos <span className="text-xs font-semibold text-green-700">(≈ {Math.floor(credits / 5)} análises)</span>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenCredits();
+            }}
+            className="rounded-xl bg-[#1F8A4C] px-3 py-1.5 text-xs font-bold text-white hover:bg-green-800"
+          >
+            Depositar PIX
+          </button>
         </div>
 
         {user ? (

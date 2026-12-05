@@ -70,7 +70,10 @@ data class FoodItem(
     val isLikedByUser: Boolean = false,
     val totalCommentsCount: Int = 27,
     val openFoodFactsCode: String? = null,
-    val usdaFdcId: String? = null
+    val usdaFdcId: String? = null,
+    val similarityPercent: Int? = null,
+    val matchedSimilarFoodId: String? = null,
+    val matchedSimilarFoodName: String? = null
 )
 
 data class FeedPostBundle(
@@ -94,10 +97,53 @@ data class UserSession(
     val displayName: String = "Visitante",
     val accessToken: String = "",
     val refreshToken: String = "",
-    val points: Int = 0
+    val points: Int = 0,
+    val credits: Int = 50
 ) {
     val isAuthenticated: Boolean
         get() = accessToken.isNotBlank() && userId.isNotBlank()
+}
+
+data class CreditPackage(
+    val id: String,
+    val name: String,
+    val description: String,
+    val priceReais: Double,
+    val creditsAmount: Int,
+    val bonusLabel: String? = null
+)
+
+data class CreditTransactionRecord(
+    val id: String,
+    val packageId: String,
+    val mercadopagoPaymentId: String? = null,
+    val status: String,
+    val amountReais: Double,
+    val credits: Int,
+    val createdAt: String = ""
+)
+
+sealed interface PixPaymentState {
+    data object Idle : PixPaymentState
+    data class Creating(val packageId: String) : PixPaymentState
+    data class PendingQr(
+        val transactionId: String,
+        val mercadopagoPaymentId: String,
+        val packageId: String,
+        val amountReais: Double,
+        val creditsToReceive: Int,
+        val qrCode: String,
+        val qrCodeBase64: String? = null,
+        val ticketUrl: String? = null,
+        val statusMessage: String = "Aguardando pagamento PIX..."
+    ) : PixPaymentState
+
+    data class Approved(
+        val creditsAdded: Int,
+        val newBalance: Int
+    ) : PixPaymentState
+
+    data class Error(val message: String) : PixPaymentState
 }
 
 data class PersonalListEntry(

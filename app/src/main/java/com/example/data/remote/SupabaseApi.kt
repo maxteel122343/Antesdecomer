@@ -45,6 +45,7 @@ data class SupabaseProfileDto(
     val id: String? = null,
     @Json(name = "display_name") val displayName: String? = null,
     val points: Int? = null,
+    val credits: Int? = null,
     @Json(name = "avatar_url") val avatarUrl: String? = null
 )
 
@@ -153,6 +154,68 @@ data class SupabaseAiAnalysisDto(
 data class StorageUploadResponse(
     @Json(name = "Key") val key: String? = null,
     @Json(name = "Id") val id: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class SupabaseCreditPackageDto(
+    val id: String,
+    val name: String,
+    val description: String,
+    val price: Double,
+    @Json(name = "credits_amount") val creditsAmount: Int,
+    @Json(name = "bonus_label") val bonusLabel: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class SupabaseTransactionDto(
+    val id: String? = null,
+    @Json(name = "user_id") val userId: String? = null,
+    @Json(name = "package_id") val packageId: String,
+    @Json(name = "mercadopago_payment_id") val mercadopagoPaymentId: String? = null,
+    val status: String,
+    val amount: Double,
+    val credits: Int,
+    @Json(name = "pix_qr_code") val pixQrCode: String? = null,
+    @Json(name = "pix_qr_code_base64") val pixQrCodeBase64: String? = null,
+    @Json(name = "pix_ticket_url") val pixTicketUrl: String? = null,
+    @Json(name = "created_at") val createdAt: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class ConsumeCreditsRpcRequest(
+    @Json(name = "p_cost") val cost: Int = 5
+)
+
+@JsonClass(generateAdapter = true)
+data class CreatePixPaymentRequest(
+    @Json(name = "package_id") val packageId: String
+)
+
+@JsonClass(generateAdapter = true)
+data class CreatePixPaymentResponse(
+    @Json(name = "transaction_id") val transactionId: String? = null,
+    @Json(name = "mercadopago_payment_id") val mercadopagoPaymentId: String? = null,
+    val status: String? = null,
+    val amount: Double? = null,
+    val credits: Int? = null,
+    @Json(name = "qr_code") val qrCode: String? = null,
+    @Json(name = "qr_code_base64") val qrCodeBase64: String? = null,
+    @Json(name = "ticket_url") val ticketUrl: String? = null,
+    val error: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class CheckPixStatusRequest(
+    @Json(name = "transaction_id") val transactionId: String
+)
+
+@JsonClass(generateAdapter = true)
+data class CheckPixStatusResponse(
+    val status: String? = null,
+    val credited: Boolean? = null,
+    val credits: Int? = null,
+    @Json(name = "credits_added") val creditsAdded: Int? = null,
+    val error: String? = null
 )
 
 interface SupabaseApi {
@@ -374,4 +437,44 @@ interface SupabaseApi {
         @Path("fileName") fileName: String,
         @Body imageBody: RequestBody
     ): Response<StorageUploadResponse>
+
+    // --- Credits & Mercado Pago PIX ---
+    @GET("rest/v1/credit_packages")
+    suspend fun getCreditPackages(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearerToken: String,
+        @Query("select") select: String = "*",
+        @Query("order") order: String = "price.asc"
+    ): Response<List<SupabaseCreditPackageDto>>
+
+    @GET("rest/v1/transactions")
+    suspend fun getTransactions(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearerToken: String,
+        @Query("user_id") userIdFilter: String,
+        @Query("select") select: String = "*",
+        @Query("order") order: String = "created_at.desc",
+        @Query("limit") limit: Int = 20
+    ): Response<List<SupabaseTransactionDto>>
+
+    @POST("rest/v1/rpc/consume_ai_credits")
+    suspend fun consumeAiCreditsRpc(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearerToken: String,
+        @Body payload: ConsumeCreditsRpcRequest
+    ): Response<Int>
+
+    @POST("functions/v1/create-pix-payment")
+    suspend fun createPixPayment(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearerToken: String,
+        @Body payload: CreatePixPaymentRequest
+    ): Response<CreatePixPaymentResponse>
+
+    @POST("functions/v1/check-pix-status")
+    suspend fun checkPixStatus(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearerToken: String,
+        @Body payload: CheckPixStatusRequest
+    ): Response<CheckPixStatusResponse>
 }

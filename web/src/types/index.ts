@@ -52,8 +52,43 @@ export interface FoodPost {
   likesCount: number;
   isLiked: boolean;
   totalCommentsCount: number;
+  similarityPercent?: number;
+  matchedSimilarFoodName?: string;
   similarPhotos: SimilarPhoto[];
   comments: FoodComment[];
+}
+
+export interface CreditPackage {
+  id: string;
+  name: string;
+  description: string;
+  price: number;
+  creditsAmount: number;
+  bonusLabel?: string | null;
+}
+
+export interface PixTransaction {
+  id: string;
+  packageId: string;
+  mercadopagoPaymentId?: number | string | null;
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'in_process' | 'expired' | string;
+  amount: number;
+  credits: number;
+  qrCode?: string | null;
+  qrCodeBase64?: string | null;
+  expiresAt?: string | null;
+  createdAt?: string | null;
+}
+
+export interface PixPaymentState {
+  transactionId: string;
+  packageId: string;
+  amount: number;
+  credits: number;
+  status: string;
+  qrCode: string;
+  qrCodeBase64?: string | null;
+  expiresAt?: string | null;
 }
 
 export interface PersonalListItem {

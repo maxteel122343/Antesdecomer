@@ -1,5 +1,43 @@
 import { createClient, SupabaseClient, User } from '@supabase/supabase-js';
-import type { CommentCategory, DecisionType, FoodComment, FoodPost } from '../types';
+import type {
+  CommentCategory,
+  CreditPackage,
+  DecisionType,
+  FoodComment,
+  FoodPost,
+  PixPaymentState,
+  PixTransaction
+} from '../types';
+
+export const INITIAL_FREE_CREDITS = 50;
+export const AI_ACTION_CREDIT_COST = 5;
+
+export const DEFAULT_CREDIT_PACKAGES: CreditPackage[] = [
+  {
+    id: 'pkg_5',
+    name: 'Pacote Inicial',
+    description: '10 análises de alimentos com IA',
+    price: 5,
+    creditsAmount: 50,
+    bonusLabel: null
+  },
+  {
+    id: 'pkg_20',
+    name: 'Pacote Popular',
+    description: '50 análises de alimentos com IA',
+    price: 20,
+    creditsAmount: 250,
+    bonusLabel: '+25% créditos'
+  },
+  {
+    id: 'pkg_50',
+    name: 'Pacote Pro',
+    description: '150 análises de alimentos com IA',
+    price: 50,
+    creditsAmount: 750,
+    bonusLabel: '+50% créditos'
+  }
+];
 
 const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined) || 'https://njiirklbznqexqkittsb.supabase.co';
 const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || '';
@@ -35,7 +73,8 @@ export async function signUpWeb(email: string, password: string, displayName: st
     await supabase.from('profiles').upsert({
       id: data.user.id,
       display_name: displayName || email.split('@')[0],
-      points: 0
+      points: 0,
+      credits: INITIAL_FREE_CREDITS
     });
   }
   return data;
@@ -250,3 +289,133 @@ export async function persistPreference(key: string, value: string, user: User |
     { onConflict: 'user_id,preference_key' }
   );
 }
+
+export async function fetchProfileCredits(userId: string): Promise<number | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('credits')
+    .eq('id', userId)
+    .maybeSingle();
+  if (error || !data || typeof data.credits !== 'number') return null;
+  return data.credits;
+}
+
+export async function consumeAiCreditsWeb(
+  user: User | null,
+  cost: number = AI_ACTION_CREDIT_COST
+): Promise<{ ok: boolean; remaining: number; insufficient?: boolean }> {
+  const localCurrent = Number(localStorage.getItem('ea_credits') ?? String(INITIAL_FREE_CREDITS));
+
+  if (!supabase || !user) {
+    if (localCurrent < cost) {
+      return { ok: false, remaining: localCurrent, insufficient: true };
+    }
+    const next = localCurrent - cost;
+    localStorage.setItem('ea_credits', String(next));
+    return { ok: true, remaining: next };
+  }
+
+  const { data, error } = await supabase.rpc('consume_ai_credits', { p_cost: cost });
+  if (error) {
+    const msg = error.message || '';
+    if (msg.includes('INSUFFICIENT_CREDITS')) {
+      return { ok: false, remaining: 0, insufficient: true };
+    }
+    if (localCurrent < cost) {
+      return { ok: false, remaining: localCurrent, insufficient: true };
+    }
+    const next = localCurrent - cost;
+    localStorage.setItem('ea_credits', String(next));
+    return { ok: true, remaining: next };
+  }
+
+  const remaining = typeof data === 'number' ? data : Math.max(0, localCurrent - cost);
+  localStorage.setItem('ea_credits', String(remaining));
+  return { ok: true, remaining };
+}
+
+export async function fetchCreditPackagesWeb(): Promise<CreditPackage[]> {
+  if (!supabase) return DEFAULT_CREDIT_PACKAGES;
+  const { data, error } = await supabase
+    .from('credit_packages')
+    .select('*')
+    .eq('is_active', true)
+    .order('price', { ascending: true });
+  if (error || !data || data.length === 0) return DEFAULT_CREDIT_PACKAGES;
+  return data.map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    description: String(row.description || ''),
+    price: Number(row.price),
+    creditsAmount: Number(row.credits_amount),
+    bonusLabel: row.bonus_label ? String(row.bonus_label) : null
+  }));
+}
+
+export async function fetchTransactionsWeb(userId: string): Promise<PixTransaction[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('transactions')
+    .select('*')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(10);
+  if (error || !data) return [];
+  return data.map((row) => ({
+    id: String(row.id),
+    packageId: String(row.package_id || ''),
+    mercadopagoPaymentId: row.mercadopago_payment_id ?? null,
+    status: String(row.status || 'pending'),
+    amount: Number(row.amount ?? 0),
+    credits: Number(row.credits ?? 0),
+    qrCode: row.qr_code ?? null,
+    qrCodeBase64: row.qr_code_base64 ?? null,
+    expiresAt: row.expires_at ?? null,
+    createdAt: row.created_at ?? null
+  }));
+}
+
+export async function createPixPaymentWeb(packageId: string): Promise<PixPaymentState> {
+  if (!supabase) {
+    throw new Error('Configure VITE_SUPABASE_ANON_KEY para gerar pagamento PIX.');
+  }
+  const { data: sessionData } = await supabase.auth.getSession();
+  if (!sessionData.session) {
+    throw new Error('Faça login ou crie uma conta para depositar créditos via PIX.');
+  }
+  const { data, error } = await supabase.functions.invoke('create-pix-payment', {
+    body: { package_id: packageId }
+  });
+  if (error) {
+    throw new Error(error.message || 'Erro ao gerar PIX no Mercado Pago.');
+  }
+  if (!data || data.error) {
+    throw new Error(data?.error || 'Resposta inválida ao gerar PIX.');
+  }
+  return {
+    transactionId: String(data.transaction_id),
+    packageId: String(data.package_id || packageId),
+    amount: Number(data.amount),
+    credits: Number(data.credits),
+    status: String(data.status || 'pending'),
+    qrCode: String(data.qr_code || ''),
+    qrCodeBase64: data.qr_code_base64 ? String(data.qr_code_base64) : null,
+    expiresAt: data.expires_at ? String(data.expires_at) : null
+  };
+}
+
+export async function checkPixStatusWeb(
+  transactionId: string
+): Promise<{ status: string; credits?: number }> {
+  if (!supabase) return { status: 'pending' };
+  const { data, error } = await supabase.functions.invoke('check-pix-status', {
+    body: { transaction_id: transactionId }
+  });
+  if (error || !data) return { status: 'pending' };
+  return {
+    status: String(data.status || 'pending'),
+    credits: typeof data.credits === 'number' ? data.credits : undefined
+  };
+}
+

@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChatBubble
@@ -144,6 +145,33 @@ fun ChatAiScreen(
                             text = "Chat com IA",
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                         )
+                    },
+                    actions = {
+                        Surface(
+                            onClick = { viewModel.openCreditsModal() },
+                            shape = RoundedCornerShape(50),
+                            color = com.example.ui.theme.PositiveGreenSoft,
+                            border = BorderStroke(1.dp, PositiveGreen.copy(alpha = 0.45f)),
+                            modifier = Modifier.padding(end = 10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AccountBalanceWallet,
+                                    contentDescription = "Créditos",
+                                    tint = PositiveGreenDark,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "${state.session.credits} cr +",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = PositiveGreenDark
+                                )
+                            }
+                        }
                     }
                 )
                 HorizontalDivider(color = HairlineGray, thickness = 0.8.dp)

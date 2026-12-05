@@ -74,10 +74,10 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
 }) => {
   const accentBorder =
     selectedCategory === 'critical'
-      ? 'border-red-600'
+      ? 'border-red-300'
       : selectedCategory === 'alert'
-      ? 'border-amber-500'
-      : 'border-green-700';
+      ? 'border-amber-300'
+      : 'border-green-300';
 
   const accentText =
     selectedCategory === 'critical'
@@ -102,7 +102,7 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
   const ss = String(elapsedSeconds % 60).padStart(2, '0');
 
   return (
-    <section className="tiktok-snap-item flex min-h-[calc(100vh-58px)] w-full flex-col justify-between bg-white px-3.5 pb-5 pt-2">
+    <section className="tiktok-snap-item flex h-full min-h-[600px] w-full shrink-0 flex-col justify-between bg-white px-3.5 pb-3 pt-2">
       <div>
         {/* Author + Post Like + TikTok page chip */}
         <div className="mb-2 flex items-center justify-between">
@@ -180,10 +180,10 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
           ))}
         </div>
 
-        {/* Split / Overlaid Food Photo + Comment Column */}
-        <div className="relative mt-2 flex items-start">
+        {/* Aligned Side-by-Side Food Photo + Integrated Comment Card */}
+        <div className="mt-2 flex h-[272px] items-stretch gap-2">
           {/* Left Food Photo */}
-          <div className="relative mt-3 h-[304px] w-[51%] overflow-hidden rounded-2xl bg-gray-100 shadow-sm">
+          <div className="relative h-full w-[47%] overflow-hidden rounded-2xl border border-gray-200 bg-gray-100">
             <img src={post.imageUrl} alt={post.name} className="h-full w-full object-cover" />
             <button
               onClick={() => onAnalyzePostImage(post)}
@@ -209,24 +209,21 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
             </div>
           </div>
 
-          {/* Right Overlaid Bordered Comment Column (stops before gallery) */}
-          <div className="z-10 -ml-4 flex w-[54%] flex-col items-start">
-            <div className={`ml-4 h-2 w-2 rounded-full ${accentDot}`} />
-            <div className={`ml-[19px] h-2 w-0.5 ${accentDot}`} />
+          {/* Right Integrated Comment Card matching exact photo height */}
+          <div className={`flex h-full w-[53%] flex-col overflow-hidden rounded-2xl border bg-white ${accentBorder}`}>
+            <div className={`h-[3px] w-full shrink-0 ${accentDot}`} />
+            <button
+              onClick={onOpenCommentsModal}
+              className={`flex w-full shrink-0 items-center gap-1.5 border-b border-gray-100 px-3 py-1.5 text-xs font-bold ${accentText}`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Análise IA</span>
+            </button>
 
-            <div className={`w-full rounded-2xl border-[1.5px] bg-white/98 shadow-lg ${accentBorder}`}>
-              <button
-                onClick={onOpenCommentsModal}
-                className={`flex w-full items-center gap-1.5 border-b border-gray-200 px-3 py-2 text-xs font-bold ${accentText}`}
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>Análise IA</span>
-              </button>
-
-              <div className="max-h-[246px] space-y-2.5 overflow-y-auto px-2.5 py-2">
-                {visibleComments.length === 0 && (
-                  <p className="py-6 text-center text-[11px] text-gray-400">Sem comentários nesta aba.</p>
-                )}
+            <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-2.5 py-2">
+              {visibleComments.length === 0 && (
+                <p className="py-6 text-center text-[11px] text-gray-400">Sem comentários reais nesta aba.</p>
+              )}
                 {visibleComments.map((c) => (
                   <div key={c.id} className="border-b border-gray-100 pb-2 last:border-0 last:pb-0">
                     <div className="flex items-center gap-1.5">
@@ -298,17 +295,24 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
 
               <button
                 onClick={onOpenCommentsModal}
-                className={`flex w-full items-center justify-center gap-1 border-t border-gray-100 py-2 text-xs font-bold ${accentText} hover:bg-gray-50`}
+                className={`flex w-full shrink-0 items-center justify-center gap-1 border-t border-gray-100 py-1.5 text-xs font-bold ${accentText} hover:bg-gray-50`}
               >
                 <span>ver mais</span>
                 <ChevronDown className="h-3.5 w-3.5" />
               </button>
-            </div>
           </div>
         </div>
 
         {/* Similar Photos Gallery */}
-        <div className="mt-3">
+        <div className="mt-2.5">
+          {typeof post.similarityPercent === 'number' && post.matchedSimilarFoodName && (
+            <div className="mb-1.5 flex items-center gap-1.5 rounded-lg bg-green-50 px-2.5 py-1 text-[11px] font-semibold text-green-800">
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-green-700" />
+              <span className="truncate">
+                {post.similarityPercent}% similar · Comentários reais de {post.matchedSimilarFoodName}
+              </span>
+            </div>
+          )}
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5">
               <span className="font-display text-sm font-bold text-gray-900">Fotos similares</span>

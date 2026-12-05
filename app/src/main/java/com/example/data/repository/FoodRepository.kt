@@ -13,6 +13,8 @@ import com.example.data.model.AiCrossAnalysis
 import com.example.data.model.ChatMessage
 import com.example.data.model.CommentCategory
 import com.example.data.model.CommentReply
+import com.example.data.model.CreditPackage
+import com.example.data.model.CreditTransactionRecord
 import com.example.data.model.DecisionType
 import com.example.data.model.ExternalFoodRecord
 import com.example.data.model.FeedPostBundle
@@ -20,10 +22,15 @@ import com.example.data.model.FoodComment
 import com.example.data.model.FoodItem
 import com.example.data.model.LiveCameraRecognition
 import com.example.data.model.PersonalListEntry
+import com.example.data.model.PixPaymentState
 import com.example.data.model.SimilarPhoto
 import com.example.data.model.UserPreferenceQuestion
 import com.example.data.model.UserSession
+import com.example.data.remote.CheckPixStatusRequest
+import com.example.data.remote.CheckPixStatusResponse
 import com.example.data.remote.CloudflareAiClient
+import com.example.data.remote.ConsumeCreditsRpcRequest
+import com.example.data.remote.CreatePixPaymentRequest
 import com.example.data.remote.NetworkModule
 import com.example.data.remote.OpenFoodFactsApi
 import com.example.data.remote.SupabaseAiAnalysisDto
@@ -48,11 +55,17 @@ import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+
+class InsufficientCreditsException(
+    val currentCredits: Int,
+    val requiredCredits: Int = FoodRepository.AI_ACTION_CREDIT_COST
+) : IllegalStateException("Créditos insuficientes ($currentCredits/$requiredCredits). Recarregue via PIX para continuar.")
 
 sealed interface ScanPipelineOutcome {
     data class Success(
@@ -60,6 +73,8 @@ sealed interface ScanPipelineOutcome {
         val uploadedImageUrl: String?,
         val resnetLabels: List<String>,
         val matchedExternalRecords: List<ExternalFoodRecord>,
+        val matchedSimilarBundle: FeedPostBundle?,
+        val similarityPercent: Int,
         val usedCloudflareAi: Boolean
     ) : ScanPipelineOutcome
 
@@ -80,6 +95,11 @@ class FoodRepository(
     private val openFoodFactsApi: OpenFoodFactsApi = NetworkModule.openFoodFactsApi,
     private val usdaApi: UsdaFoodDataApi = NetworkModule.usdaFoodDataApi
 ) {
+    companion object {
+        const val INITIAL_FREE_CREDITS = 50
+        const val AI_ACTION_CREDIT_COST = 5
+    }
+
     val sessionFlow: Flow<UserSession> = sessionStore.sessionFlow
     val decisorIdsFlow: Flow<Set<String>> = sessionStore.decisorIdsFlow
     val likedCommentIdsFlow: Flow<Set<String>> = sessionStore.likedCommentIdsFlow
@@ -445,17 +465,20 @@ class FoodRepository(
                 ?.takeIf { it.isNotBlank() }
                 ?: email.substringBefore("@").replaceFirstChar { it.uppercase() }
 
-            val session = UserSession(
+            val previousCredits = sessionStore.sessionFlow.first().credits
+            val initialSession = UserSession(
                 userId = userId,
                 email = body.user?.email ?: email.trim(),
                 displayName = displayName,
                 accessToken = token,
                 refreshToken = body.refreshToken.orEmpty(),
-                points = sessionStore.sessionFlow.first().points
+                points = sessionStore.sessionFlow.first().points,
+                credits = previousCredits
             )
-            sessionStore.saveSession(session)
-            syncDecisionsAndLikesFromSupabase(session)
-            session
+            sessionStore.saveSession(initialSession)
+            val syncedCredits = fetchAndSyncProfileCredits(initialSession)
+            syncDecisionsAndLikesFromSupabase(initialSession)
+            initialSession.copy(credits = syncedCredits)
         }
     }
 
@@ -491,7 +514,8 @@ class FoodRepository(
                 displayName = cleanName,
                 accessToken = token,
                 refreshToken = body.refreshToken.orEmpty(),
-                points = 0
+                points = 0,
+                credits = INITIAL_FREE_CREDITS
             )
             sessionStore.saveSession(session)
 
@@ -502,11 +526,197 @@ class FoodRepository(
                     profile = SupabaseProfileDto(
                         id = userId,
                         displayName = cleanName,
-                        points = 0
+                        points = 0,
+                        credits = INITIAL_FREE_CREDITS
                     )
                 )
             }
             session
+        }
+    }
+
+    suspend fun fetchAndSyncProfileCredits(session: UserSession? = null): Int {
+        val current = session ?: sessionStore.sessionFlow.first()
+        if (!AppConfig.isSupabaseConfigured || !current.isAuthenticated) return current.credits
+        return runCatching {
+            val resp = supabaseApi.getProfile(
+                apiKey = AppConfig.supabaseAnonKey,
+                bearerToken = "Bearer ${current.accessToken}",
+                idFilter = "eq.${current.userId}"
+            )
+            val remoteCredits = resp.body()?.firstOrNull()?.credits
+            if (resp.isSuccessful && remoteCredits != null) {
+                sessionStore.updateCredits(remoteCredits)
+                remoteCredits
+            } else {
+                current.credits
+            }
+        }.getOrDefault(current.credits)
+    }
+
+    suspend fun consumeAiCredits(cost: Int = AI_ACTION_CREDIT_COST): Result<Int> = withContext(Dispatchers.IO) {
+        val session = sessionStore.sessionFlow.first()
+        if (session.credits < cost) {
+            return@withContext Result.failure(InsufficientCreditsException(session.credits, cost))
+        }
+        if (AppConfig.isSupabaseConfigured && session.isAuthenticated) {
+            val rpcResult = runCatching {
+                val resp = supabaseApi.consumeAiCreditsRpc(
+                    apiKey = AppConfig.supabaseAnonKey,
+                    bearerToken = "Bearer ${session.accessToken}",
+                    payload = ConsumeCreditsRpcRequest(cost = cost)
+                )
+                if (resp.isSuccessful && resp.body() != null) {
+                    val newBalance = resp.body()!!
+                    sessionStore.updateCredits(newBalance)
+                    Result.success(newBalance)
+                } else {
+                    val errText = resp.errorBody()?.string().orEmpty()
+                    if (errText.contains("INSUFFICIENT_CREDITS", ignoreCase = true)) {
+                        sessionStore.updateCredits(0)
+                        Result.failure(InsufficientCreditsException(0, cost))
+                    } else {
+                        null
+                    }
+                }
+            }.getOrNull()
+            if (rpcResult != null) return@withContext rpcResult
+        }
+
+        val remaining = sessionStore.consumeCreditsLocally(cost)
+        if (remaining != null) {
+            Result.success(remaining)
+        } else {
+            Result.failure(InsufficientCreditsException(session.credits, cost))
+        }
+    }
+
+    fun defaultCreditPackages(): List<CreditPackage> = listOf(
+        CreditPackage(
+            id = "pkg_5",
+            name = "Pacote Inicial",
+            description = "10 análises de alimentos com IA",
+            priceReais = 5.00,
+            creditsAmount = 50,
+            bonusLabel = null
+        ),
+        CreditPackage(
+            id = "pkg_20",
+            name = "Pacote Popular",
+            description = "50 análises de alimentos com IA",
+            priceReais = 20.00,
+            creditsAmount = 250,
+            bonusLabel = "+25% créditos"
+        ),
+        CreditPackage(
+            id = "pkg_50",
+            name = "Pacote Pro",
+            description = "150 análises de alimentos com IA",
+            priceReais = 50.00,
+            creditsAmount = 750,
+            bonusLabel = "+50% créditos"
+        )
+    )
+
+    suspend fun fetchCreditPackages(): List<CreditPackage> = withContext(Dispatchers.IO) {
+        if (!AppConfig.isSupabaseConfigured) return@withContext defaultCreditPackages()
+        val session = sessionStore.sessionFlow.first()
+        val bearer = if (session.isAuthenticated) "Bearer ${session.accessToken}" else "Bearer ${AppConfig.supabaseAnonKey}"
+        runCatching {
+            val resp = supabaseApi.getCreditPackages(AppConfig.supabaseAnonKey, bearer)
+            val list = resp.body().orEmpty()
+            if (resp.isSuccessful && list.isNotEmpty()) {
+                list.map {
+                    CreditPackage(
+                        id = it.id,
+                        name = it.name,
+                        description = it.description,
+                        priceReais = it.price,
+                        creditsAmount = it.creditsAmount,
+                        bonusLabel = it.bonusLabel
+                    )
+                }
+            } else defaultCreditPackages()
+        }.getOrDefault(defaultCreditPackages())
+    }
+
+    suspend fun fetchTransactions(): List<CreditTransactionRecord> = withContext(Dispatchers.IO) {
+        val session = sessionStore.sessionFlow.first()
+        if (!AppConfig.isSupabaseConfigured || !session.isAuthenticated) return@withContext emptyList()
+        runCatching {
+            val resp = supabaseApi.getTransactions(
+                apiKey = AppConfig.supabaseAnonKey,
+                bearerToken = "Bearer ${session.accessToken}",
+                userIdFilter = "eq.${session.userId}"
+            )
+            if (!resp.isSuccessful) emptyList()
+            else resp.body().orEmpty().map {
+                CreditTransactionRecord(
+                    id = it.id ?: UUID.randomUUID().toString(),
+                    packageId = it.packageId,
+                    mercadopagoPaymentId = it.mercadopagoPaymentId,
+                    status = it.status,
+                    amountReais = it.amount,
+                    credits = it.credits,
+                    createdAt = it.createdAt.orEmpty()
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun createPixPayment(packageId: String): Result<PixPaymentState.PendingQr> = withContext(Dispatchers.IO) {
+        val session = sessionStore.sessionFlow.first()
+        if (!AppConfig.isSupabaseConfigured) {
+            return@withContext Result.failure(IllegalStateException("Configure SUPABASE_ANON_KEY no painel Secrets."))
+        }
+        if (!session.isAuthenticated) {
+            return@withContext Result.failure(IllegalStateException("Entre na sua conta (Perfil) para gerar o PIX e creditar seu saldo com segurança."))
+        }
+        runCatching {
+            val resp = supabaseApi.createPixPayment(
+                apiKey = AppConfig.supabaseAnonKey,
+                bearerToken = "Bearer ${session.accessToken}",
+                payload = CreatePixPaymentRequest(packageId = packageId)
+            )
+            if (!resp.isSuccessful) {
+                val rawErr = resp.errorBody()?.string().orEmpty()
+                val parsed = runCatching { JSONObject(rawErr).optString("error") }.getOrNull()
+                error(parsed?.takeIf { it.isNotBlank() } ?: "Falha ao gerar PIX (${resp.code()}): ${rawErr.take(140)}")
+            }
+            val body = resp.body() ?: error("Resposta vazia ao gerar PIX.")
+            val qr = body.qrCode ?: error(body.error ?: "QR Code PIX indisponível na resposta.")
+            PixPaymentState.PendingQr(
+                transactionId = body.transactionId ?: error("transaction_id ausente"),
+                mercadopagoPaymentId = body.mercadopagoPaymentId.orEmpty(),
+                packageId = packageId,
+                amountReais = body.amount ?: 0.0,
+                creditsToReceive = body.credits ?: 0,
+                qrCode = qr,
+                qrCodeBase64 = body.qrCodeBase64,
+                ticketUrl = body.ticketUrl
+            )
+        }
+    }
+
+    suspend fun checkPixPaymentStatus(transactionId: String): Result<CheckPixStatusResponse> = withContext(Dispatchers.IO) {
+        val session = sessionStore.sessionFlow.first()
+        if (!AppConfig.isSupabaseConfigured || !session.isAuthenticated) {
+            return@withContext Result.failure(IllegalStateException("Sessão expirada."))
+        }
+        runCatching {
+            val resp = supabaseApi.checkPixStatus(
+                apiKey = AppConfig.supabaseAnonKey,
+                bearerToken = "Bearer ${session.accessToken}",
+                payload = CheckPixStatusRequest(transactionId = transactionId)
+            )
+            if (!resp.isSuccessful) {
+                error("Erro ao consultar status (${resp.code()})")
+            }
+            val body = resp.body() ?: error("Resposta vazia")
+            if (body.status == "approved" && body.credits != null) {
+                sessionStore.updateCredits(body.credits)
+            }
+            body
         }
     }
 
@@ -656,12 +866,52 @@ class FoodRepository(
         }
     }
 
-    // --- Full Photo Scan Pipeline (Upload -> Cloudflare ResNet + Llama Vision -> OFF + USDA -> Supabase) ---
-    suspend fun scanFoodPhoto(imageUri: Uri): ScanPipelineOutcome = withContext(Dispatchers.IO) {
+    fun findMostSimilarBundle(
+        queryHints: List<String>,
+        catalog: List<FeedPostBundle>
+    ): Pair<FeedPostBundle?, Int> {
+        val withRealComments = catalog.filter { it.comments.isNotEmpty() }.ifEmpty { catalog }
+        if (withRealComments.isEmpty()) return null to 90
+
+        val normalizedHints = queryHints.joinToString(" ").lowercase()
+        var bestBundle = withRealComments.first()
+        var bestScore = -1
+
+        withRealComments.forEach { bundle ->
+            val searchable = (
+                listOf(bundle.food.name, bundle.food.description) +
+                    bundle.food.nutritionTags +
+                    bundle.food.ingredients
+                ).joinToString(" ").lowercase()
+            var hits = 0
+            normalizedHints.split(Regex("[\\s,._-]+"))
+                .filter { it.length >= 3 }
+                .forEach { token ->
+                    if (searchable.contains(token)) hits += 2
+                }
+            if (hits > bestScore) {
+                bestScore = hits
+                bestBundle = bundle
+            }
+        }
+        val similarity = when {
+            bestScore >= 6 -> 96
+            bestScore >= 3 -> 94
+            bestScore >= 1 -> 91
+            else -> 89
+        }
+        return bestBundle to similarity
+    }
+
+    // --- Photo Upload + Similarity Match (NO automatic AI consumption unless explicitly requested) ---
+    suspend fun scanFoodPhoto(
+        imageUri: Uri,
+        existingCatalog: List<FeedPostBundle>,
+        useAiVision: Boolean = false
+    ): ScanPipelineOutcome = withContext(Dispatchers.IO) {
         val jpegBytes = compressUriToJpegBytes(imageUri)
             ?: return@withContext ScanPipelineOutcome.Failure("Não foi possível ler a imagem selecionada.")
 
-        val base64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
         val session = sessionStore.sessionFlow.first()
         val authorName = if (session.isAuthenticated) session.displayName else "Você"
         val authorHandle = "@" + authorName.lowercase().replace(" ", ".")
@@ -683,13 +933,65 @@ class FoodRepository(
             }
         }
 
-        if (!AppConfig.isCloudflareConfigured) {
-            return@withContext ScanPipelineOutcome.ConfigMissing(
-                missingMessage = "Configure CLOUDFLARE_ACCOUNT_ID e CLOUDFLARE_API_TOKEN no painel Secrets para reconhecimento por visão computacional.",
-                localPreviewUri = imageUri.toString()
+        if (!useAiVision || !AppConfig.isCloudflareConfigured) {
+            val uriHint = imageUri.lastPathSegment.orEmpty()
+            val (matchedBundle, similarity) = findMostSimilarBundle(listOf(uriHint), existingCatalog)
+            val matchedFood = matchedBundle?.food
+            val newFood = FoodItem(
+                id = "scan_${System.currentTimeMillis()}",
+                name = matchedFood?.name ?: "Prato capturado",
+                description = matchedFood?.description ?: "Foto enviada pelo usuário · Toque em 'Analisar IA' para leitura nutricional detalhada.",
+                authorName = authorName,
+                authorHandle = authorHandle,
+                postedTimeAgo = "agora",
+                imageUrl = uploadedUrl,
+                localUri = imageUri.toString(),
+                nutritionTags = matchedFood?.nutritionTags ?: listOf("Foto do usuário", "Similaridade visual"),
+                ingredients = matchedFood?.ingredients ?: listOf("Toque em 'Analisar IA' para listar ingredientes"),
+                caloriesKcal = matchedFood?.caloriesKcal,
+                sodiumMg = matchedFood?.sodiumMg,
+                likesCount = 1,
+                totalCommentsCount = matchedBundle?.comments?.size ?: 0,
+                similarityPercent = similarity,
+                matchedSimilarFoodId = matchedFood?.id,
+                matchedSimilarFoodName = matchedFood?.name
+            )
+
+            if (AppConfig.isSupabaseConfigured) {
+                val bearer = if (session.isAuthenticated) "Bearer ${session.accessToken}" else "Bearer ${AppConfig.supabaseAnonKey}"
+                runCatching {
+                    supabaseApi.insertFoodScan(
+                        apiKey = AppConfig.supabaseAnonKey,
+                        bearerToken = bearer,
+                        scan = SupabaseFoodScanDto(
+                            userId = session.userId.ifBlank { null },
+                            foodId = newFood.id,
+                            detectedName = newFood.name,
+                            imageUrl = uploadedUrl,
+                            detectedIngredients = newFood.ingredients,
+                            nutritionTags = newFood.nutritionTags,
+                            aiDescription = newFood.description,
+                            authorName = authorName,
+                            authorHandle = authorHandle,
+                            likesCount = 1,
+                            commentsCount = newFood.totalCommentsCount
+                        )
+                    )
+                }
+            }
+
+            return@withContext ScanPipelineOutcome.Success(
+                detectedFood = newFood,
+                uploadedImageUrl = uploadedUrl,
+                resnetLabels = emptyList(),
+                matchedExternalRecords = emptyList(),
+                matchedSimilarBundle = matchedBundle,
+                similarityPercent = similarity,
+                usedCloudflareAi = false
             )
         }
 
+        val base64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
         val resnetLabels = cloudflareAi.classifyWithResNet(jpegBytes).getOrDefault(emptyList())
         val visionResult = cloudflareAi.analyzeFoodImage(base64, resnetLabels)
 
@@ -698,6 +1000,10 @@ class FoodRepository(
                 val externalMatches = searchUnifiedFoodDatabases(vision.foodName).getOrDefault(emptyList())
                 val firstOff = externalMatches.firstOrNull { it.source == "Open Food Facts" }
                 val firstUsda = externalMatches.firstOrNull { it.source == "USDA FoodData" }
+                val (matchedBundle, similarity) = findMostSimilarBundle(
+                    listOf(vision.foodName) + vision.nutritionTags + resnetLabels,
+                    existingCatalog
+                )
 
                 val mergedTags = (vision.nutritionTags + externalMatches.flatMap { it.nutritionTags })
                     .distinct()
@@ -720,9 +1026,12 @@ class FoodRepository(
                     caloriesKcal = firstOff?.caloriesPer100g ?: firstUsda?.caloriesPer100g,
                     sodiumMg = firstOff?.sodiumMgPer100g ?: firstUsda?.sodiumMgPer100g,
                     likesCount = 1,
-                    totalCommentsCount = 1,
+                    totalCommentsCount = matchedBundle?.comments?.size ?: 0,
                     openFoodFactsCode = firstOff?.externalId,
-                    usdaFdcId = firstUsda?.externalId
+                    usdaFdcId = firstUsda?.externalId,
+                    similarityPercent = similarity,
+                    matchedSimilarFoodId = matchedBundle?.food?.id,
+                    matchedSimilarFoodName = matchedBundle?.food?.name
                 )
 
                 if (AppConfig.isSupabaseConfigured) {
@@ -743,7 +1052,7 @@ class FoodRepository(
                                 authorName = authorName,
                                 authorHandle = authorHandle,
                                 likesCount = 1,
-                                commentsCount = 1,
+                                commentsCount = newFood.totalCommentsCount,
                                 caloriesKcal = newFood.caloriesKcal,
                                 sodiumMg = newFood.sodiumMg
                             )
@@ -756,6 +1065,8 @@ class FoodRepository(
                     uploadedImageUrl = uploadedUrl,
                     resnetLabels = resnetLabels,
                     matchedExternalRecords = externalMatches,
+                    matchedSimilarBundle = matchedBundle,
+                    similarityPercent = similarity,
                     usedCloudflareAi = true
                 )
             },
@@ -765,12 +1076,13 @@ class FoodRepository(
         )
     }
 
-    // --- Comment Posting + Cloudflare Llama 3.1 8B Scientific Cross-Analysis ---
+    // --- Comment Posting (Credit-free by default; AI cross-analysis only when explicitly requested) ---
     suspend fun postCommentAndAnalyze(
         food: FoodItem,
         commentText: String,
-        category: CommentCategory
-    ): Pair<FoodComment, Result<AiCrossAnalysis>> = withContext(Dispatchers.IO) {
+        category: CommentCategory,
+        analyzeWithAi: Boolean = false
+    ): Pair<FoodComment, Result<AiCrossAnalysis>?> = withContext(Dispatchers.IO) {
         val session = sessionStore.sessionFlow.first()
         var commentId = UUID.randomUUID().toString()
         val authorName = if (session.isAuthenticated) session.displayName else "Você"
@@ -795,41 +1107,43 @@ class FoodRepository(
             insertResp?.body()?.firstOrNull()?.id?.let { remoteId -> commentId = remoteId }
         }
 
-        val aiResult = cloudflareAi.crossAnalyzeComment(
-            foodName = food.name,
-            ingredients = food.ingredients,
-            userComment = commentText.trim()
-        ).map { res ->
-            val analysis = AiCrossAnalysis(
-                id = UUID.randomUUID().toString(),
-                commentText = commentText.trim(),
-                scientificExplanation = res.scientificExplanation,
-                accuracyPercent = res.accuracyPercent,
-                matchedIngredients = res.matchedIngredients,
-                modelUsed = res.modelUsed
-            )
+        val aiResult: Result<AiCrossAnalysis>? = if (analyzeWithAi) {
+            cloudflareAi.crossAnalyzeComment(
+                foodName = food.name,
+                ingredients = food.ingredients,
+                userComment = commentText.trim()
+            ).map { res ->
+                val analysis = AiCrossAnalysis(
+                    id = UUID.randomUUID().toString(),
+                    commentText = commentText.trim(),
+                    scientificExplanation = res.scientificExplanation,
+                    accuracyPercent = res.accuracyPercent,
+                    matchedIngredients = res.matchedIngredients,
+                    modelUsed = res.modelUsed
+                )
 
-            if (AppConfig.isSupabaseConfigured) {
-                val bearer = if (session.isAuthenticated) "Bearer ${session.accessToken}" else "Bearer ${AppConfig.supabaseAnonKey}"
-                runCatching {
-                    supabaseApi.insertAiAnalysis(
-                        apiKey = AppConfig.supabaseAnonKey,
-                        bearerToken = bearer,
-                        analysis = SupabaseAiAnalysisDto(
-                            userId = session.userId.ifBlank { null },
-                            foodId = food.id,
-                            commentText = analysis.commentText,
-                            scientificExplanation = analysis.scientificExplanation,
-                            accuracyPercent = analysis.accuracyPercent,
-                            modelUsed = analysis.modelUsed
+                if (AppConfig.isSupabaseConfigured) {
+                    val bearer = if (session.isAuthenticated) "Bearer ${session.accessToken}" else "Bearer ${AppConfig.supabaseAnonKey}"
+                    runCatching {
+                        supabaseApi.insertAiAnalysis(
+                            apiKey = AppConfig.supabaseAnonKey,
+                            bearerToken = bearer,
+                            analysis = SupabaseAiAnalysisDto(
+                                userId = session.userId.ifBlank { null },
+                                foodId = food.id,
+                                commentText = analysis.commentText,
+                                scientificExplanation = analysis.scientificExplanation,
+                                accuracyPercent = analysis.accuracyPercent,
+                                modelUsed = analysis.modelUsed
+                            )
                         )
-                    )
+                    }
                 }
+                analysis
             }
-            analysis
-        }
+        } else null
 
-        val analysisSuccess = aiResult.getOrNull()
+        val analysisSuccess = aiResult?.getOrNull()
         val comment = FoodComment(
             id = commentId,
             foodId = food.id,

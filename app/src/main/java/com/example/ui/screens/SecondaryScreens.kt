@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
@@ -169,6 +170,24 @@ fun AuthScreen(
                                     style = MaterialTheme.typography.labelLarge,
                                     color = PositiveGreenDark
                                 )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = PositiveGreen)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "${state.session.credits} créditos IA (${state.session.credits / 5} análises)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = PositiveGreenDark
+                                    )
+                                }
+                                TextButton(onClick = { viewModel.openCreditsModal() }) {
+                                    Text("Depositar PIX")
+                                }
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             OutlinedButton(

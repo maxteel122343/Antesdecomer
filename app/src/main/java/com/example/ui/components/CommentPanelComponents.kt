@@ -233,118 +233,110 @@ fun OverlaidCommentColumn(
         CommentCategory.POSITIVE -> PositiveGreen
     }
 
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.Start
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = SurfaceWhite,
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f)),
+        shadowElevation = 0.dp,
+        modifier = modifier
     ) {
-        // Connector dot & stem pointing up toward the active tab/tags (matching visual mockup)
-        Box(
-            modifier = Modifier
-                .padding(start = 18.dp)
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(accentColor)
-        )
-        Box(
-            modifier = Modifier
-                .padding(start = 20.5.dp)
-                .width(2.dp)
-                .height(8.dp)
-                .background(accentColor)
-        )
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Subtle top color stripe integrated into card
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(accentColor.copy(alpha = 0.85f))
+            )
 
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = SurfaceWhite.copy(alpha = 0.98f),
-            border = BorderStroke(1.5.dp, accentColor),
-            shadowElevation = 6.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                // Header: Sparkle + "Análise IA"
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenAiAnalysis() }
-                        .padding(horizontal = 12.dp, vertical = 9.dp)
-                        .testTag("ai_analysis_header"),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = stringResource(R.string.cd_ai_analysis),
-                        tint = accentColor,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.ai_analysis_label),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = accentColor
-                    )
-                }
+            // Header: Sparkle + "Análise IA"
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenAiAnalysis() }
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                    .testTag("ai_analysis_header"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AutoAwesome,
+                    contentDescription = stringResource(R.string.cd_ai_analysis),
+                    tint = accentColor,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = stringResource(R.string.ai_analysis_label),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = accentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
 
-                HorizontalDivider(color = HairlineGray, thickness = 1.dp)
+            HorizontalDivider(color = HairlineGray, thickness = 0.8.dp)
 
-                // Scrollable comment list bounded so it stops cleanly before the gallery
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 190.dp, max = if (isExpanded) 330.dp else 248.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (comments.isEmpty()) {
-                        item {
-                            Text(
-                                text = "Nenhum comentário nesta categoria ainda. Seja o primeiro a opinar!",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = InkMuted,
-                                modifier = Modifier.padding(vertical = 16.dp, horizontal = 4.dp)
-                            )
-                        }
-                    } else {
-                        items(comments, key = { it.id }) { comment ->
-                            CommentCardItem(
-                                comment = comment,
-                                accentColor = accentColor,
-                                onToggleDecisor = { onToggleDecisor(comment) },
-                                onOpenReply = { onOpenReply(comment) },
-                                onShare = { onShareComment(comment) },
-                                onAnalyze = { onAnalyzeComment(comment) }
-                            )
-                            HorizontalDivider(
-                                color = HairlineGray.copy(alpha = 0.7f),
-                                thickness = 0.8.dp,
-                                modifier = Modifier.padding(top = 8.dp)
-                            )
-                        }
+            // Scrollable comment list taking remaining card height so bottom aligns flush with photo
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (comments.isEmpty()) {
+                    item {
+                        Text(
+                            text = "Nenhum comentário nesta categoria ainda. Seja o primeiro a opinar!",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkMuted,
+                            modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp)
+                        )
+                    }
+                } else {
+                    items(comments, key = { it.id }) { comment ->
+                        CommentCardItem(
+                            comment = comment,
+                            accentColor = accentColor,
+                            onToggleDecisor = { onToggleDecisor(comment) },
+                            onOpenReply = { onOpenReply(comment) },
+                            onShare = { onShareComment(comment) },
+                            onAnalyze = { onAnalyzeComment(comment) }
+                        )
+                        HorizontalDivider(
+                            color = HairlineGray.copy(alpha = 0.7f),
+                            thickness = 0.8.dp,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
                     }
                 }
+            }
 
-                // Footer "ver mais v"
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onToggleExpand() }
-                        .padding(vertical = 8.dp)
-                        .testTag("see_more_comments"),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(if (isExpanded) R.string.see_less else R.string.see_more),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = accentColor
-                    )
-                    Spacer(modifier = Modifier.width(3.dp))
-                    Icon(
-                        imageVector = if (isExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+            HorizontalDivider(color = HairlineGray.copy(alpha = 0.6f), thickness = 0.8.dp)
+
+            // Footer "ver mais v" pinned at the bottom of the card
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleExpand() }
+                    .padding(vertical = 6.dp)
+                    .testTag("see_more_comments"),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(if (isExpanded) R.string.see_less else R.string.see_more),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = accentColor
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Icon(
+                    imageVector = if (isExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(15.dp)
+                )
             }
         }
     }

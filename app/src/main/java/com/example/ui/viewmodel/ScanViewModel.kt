@@ -8,6 +8,8 @@ import com.example.core.ClassicalMusicPlayer
 import com.example.data.model.AiCrossAnalysis
 import com.example.data.model.ChatMessage
 import com.example.data.model.CommentCategory
+import com.example.data.model.CreditPackage
+import com.example.data.model.CreditTransactionRecord
 import com.example.data.model.DecisionType
 import com.example.data.model.ExternalFoodRecord
 import com.example.data.model.FeedPostBundle
@@ -15,11 +17,14 @@ import com.example.data.model.FoodComment
 import com.example.data.model.FoodItem
 import com.example.data.model.LiveCameraRecognition
 import com.example.data.model.PersonalListEntry
+import com.example.data.model.PixPaymentState
 import com.example.data.model.SimilarPhoto
 import com.example.data.model.UserPreferenceQuestion
 import com.example.data.model.UserSession
 import com.example.data.repository.FoodRepository
+import com.example.data.repository.InsufficientCreditsException
 import com.example.data.repository.ScanPipelineOutcome
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,7 +74,12 @@ data class ScanUiState(
         confidencePercent = 0,
         ingredientChips = emptyList()
     ),
-    val isLiveScanning: Boolean = false
+    val isLiveScanning: Boolean = false,
+    val showCreditsModal: Boolean = false,
+    val creditPackages: List<CreditPackage> = emptyList(),
+    val selectedPackageId: String = "pkg_20",
+    val pixPaymentState: PixPaymentState = PixPaymentState.Idle,
+    val creditTransactions: List<CreditTransactionRecord> = emptyList()
 ) {
     val activeBundle: FeedPostBundle
         get() = feedPosts.getOrElse(activePostIndex.coerceIn(0, maxOf(0, feedPosts.lastIndex))) {
@@ -131,6 +141,7 @@ data class ScanUiState(
 class ScanViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = FoodRepository(application.applicationContext)
     private val musicPlayer = ClassicalMusicPlayer()
+    private var pixPollingJob: Job? = null
 
     private val initialFeed = repository.defaultFeedBundles()
 
@@ -138,11 +149,12 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
         ScanUiState(
             feedPosts = initialFeed,
             questions = repository.preferenceQuestions(),
+            creditPackages = repository.defaultCreditPackages(),
             chatMessages = listOf(
                 ChatMessage(
                     id = "welcome_ai",
                     isFromUser = false,
-                    text = "Olá! Posso analisar fotos de alimentos, cruzar sintomas com ingredientes e explicar comentários da comunidade com base científica.",
+                    text = "Olá! Posso analisar fotos de alimentos, cruzar sintomas com ingredientes e explicar comentários da comunidade com base científica. Cada análise com IA consome ${FoodRepository.AI_ACTION_CREDIT_COST} créditos.",
                     timestampLabel = formatTimeHHmm(),
                     possibleCauses = listOf(
                         "Envie uma foto pelo botão + ou faça uma pergunta sobre o prato atual.",
@@ -165,6 +177,16 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
         repository.startRealtime()
         observeRealtimeComments()
         syncFeedFromSupabase()
+        loadCreditsData()
+    }
+
+    private fun loadCreditsData() {
+        viewModelScope.launch {
+            repository.fetchAndSyncProfileCredits()
+            val pkgs = repository.fetchCreditPackages()
+            val txs = repository.fetchTransactions()
+            _uiState.update { it.copy(creditPackages = pkgs, creditTransactions = txs) }
+        }
     }
 
     private fun observePersistence() {
@@ -227,6 +249,11 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.realtimeEventsFlow.collect {
                 loadRemoteCommentsForActivePost()
+                repository.fetchAndSyncProfileCredits()
+                if (_uiState.value.showCreditsModal) {
+                    val txs = repository.fetchTransactions()
+                    _uiState.update { it.copy(creditTransactions = txs) }
+                }
             }
         }
     }
@@ -358,7 +385,12 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isSubmittingComment = true, statusMessage = null) }
             val food = _uiState.value.currentFood
             val category = _uiState.value.selectedCategory
-            val (newComment, aiResult) = repository.postCommentAndAnalyze(food, text, category)
+            val (newComment, _) = repository.postCommentAndAnalyze(
+                food = food,
+                commentText = text,
+                category = category,
+                analyzeWithAi = false
+            )
 
             _uiState.update { state ->
                 val updatedPosts = state.feedPosts.map { bundle ->
@@ -371,11 +403,10 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
                 state.copy(
                     feedPosts = updatedPosts,
                     isSubmittingComment = false,
-                    aiCrossNotification = aiResult.getOrNull(),
-                    statusMessage = when {
-                        aiResult.isSuccess -> null
-                        markAlreadyAte -> "Experiência 'Já Comi' salva! ${aiResult.exceptionOrNull()?.message.orEmpty()}"
-                        else -> "Comentário salvo! ${aiResult.exceptionOrNull()?.message.orEmpty()}"
+                    statusMessage = if (markAlreadyAte) {
+                        "Experiência 'Já Comi' registrada! Toque no ícone IA para análise científica."
+                    } else {
+                        "Comentário publicado! Toque no ícone IA ao lado se quiser análise."
                     }
                 )
             }
@@ -439,19 +470,21 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
             delay(260L)
             _uiState.update { it.copy(showShutterFlash = false) }
 
-            when (val outcome = repository.scanFoodPhoto(uri)) {
+            val catalog = _uiState.value.feedPosts
+            when (val outcome = repository.scanFoodPhoto(uri, catalog, useAiVision = false)) {
                 is ScanPipelineOutcome.Success -> {
                     val capturedPhoto = SimilarPhoto(
                         id = "captured_${System.currentTimeMillis()}",
-                        label = outcome.detectedFood.name.take(18),
+                        label = "Sua foto",
                         imageUrl = outcome.uploadedImageUrl,
                         localUri = uri.toString(),
                         isSelected = true
                     )
+                    val matched = outcome.matchedSimilarBundle
                     val newBundle = FeedPostBundle(
                         food = outcome.detectedFood,
-                        similarPhotos = listOf(capturedPhoto) + _uiState.value.similarPhotos.map { it.copy(isSelected = false) },
-                        comments = buildContextualComments(outcome.detectedFood)
+                        similarPhotos = listOf(capturedPhoto) + (matched?.similarPhotos ?: emptyList()).map { it.copy(isSelected = false) },
+                        comments = matched?.comments.orEmpty()
                     )
                     _uiState.update { state ->
                         state.copy(
@@ -462,7 +495,7 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
                             rewardEarnedThisFood = false,
                             lastResnetLabels = outcome.resnetLabels,
                             externalDbResults = outcome.matchedExternalRecords,
-                            statusMessage = "Alimento identificado por Cloudflare AI: ${outcome.detectedFood.name}"
+                            statusMessage = "Foto publicada! ${outcome.similarityPercent}% similar a ${matched?.food?.name ?: "alimento da comunidade"} (0 créditos gastos)."
                         )
                     }
                 }
@@ -547,6 +580,11 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadExternalRecordAsCurrentFood(record: ExternalFoodRecord) {
+        val (matchedBundle, similarity) = repository.findMostSimilarBundle(
+            listOf(record.name) + record.nutritionTags + record.ingredients,
+            _uiState.value.feedPosts
+        )
+        val realComments = matchedBundle?.comments.orEmpty()
         val newFood = FoodItem(
             id = "ext_${record.source.lowercase().replace(" ", "_")}_${record.externalId}",
             name = record.name,
@@ -562,14 +600,17 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
             caloriesKcal = record.caloriesPer100g,
             sodiumMg = record.sodiumMgPer100g,
             likesCount = 12,
-            totalCommentsCount = 8,
+            totalCommentsCount = realComments.size,
             openFoodFactsCode = if (record.source == "Open Food Facts") record.externalId else null,
-            usdaFdcId = if (record.source == "USDA FoodData") record.externalId else null
+            usdaFdcId = if (record.source == "USDA FoodData") record.externalId else null,
+            similarityPercent = similarity,
+            matchedSimilarFoodId = matchedBundle?.food?.id,
+            matchedSimilarFoodName = matchedBundle?.food?.name
         )
         val bundle = FeedPostBundle(
             food = newFood,
-            similarPhotos = repository.defaultSimilarPhotos(),
-            comments = buildContextualComments(newFood)
+            similarPhotos = matchedBundle?.similarPhotos ?: repository.defaultSimilarPhotos(),
+            comments = realComments
         )
         _uiState.update { state ->
             state.copy(
@@ -647,21 +688,34 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
         val trimmed = text.trim()
         if (trimmed.isBlank() && attachedImageUri == null) return
         val promptText = trimmed.ifBlank { "Analise esta foto de alimento, seus ingredientes e possíveis alertas nutricionais." }
-        val userMsg = ChatMessage(
-            id = "usr_${UUID.randomUUID()}",
-            isFromUser = true,
-            text = promptText,
-            imageUri = attachedImageUri?.toString(),
-            timestampLabel = formatTimeHHmm()
-        )
-        _uiState.update {
-            it.copy(
-                chatMessages = it.chatMessages + userMsg,
-                isChatThinking = true,
-                chatError = null
-            )
-        }
         viewModelScope.launch {
+            val creditCheck = repository.consumeAiCredits(FoodRepository.AI_ACTION_CREDIT_COST)
+            if (creditCheck.isFailure) {
+                openCreditsModal()
+                _uiState.update {
+                    it.copy(
+                        chatError = "Créditos insuficientes. Recarregue via PIX para continuar usando a IA.",
+                        statusMessage = "Créditos insuficientes! Escolha um pacote PIX para continuar."
+                    )
+                }
+                return@launch
+            }
+
+            val userMsg = ChatMessage(
+                id = "usr_${UUID.randomUUID()}",
+                isFromUser = true,
+                text = promptText,
+                imageUri = attachedImageUri?.toString(),
+                timestampLabel = formatTimeHHmm()
+            )
+            _uiState.update {
+                it.copy(
+                    chatMessages = it.chatMessages + userMsg,
+                    isChatThinking = true,
+                    chatError = null
+                )
+            }
+
             val food = _uiState.value.currentFood
             repository.chatWithAi(
                 userMessage = promptText,
@@ -697,23 +751,34 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openChatForComment(comment: FoodComment) {
-        val food = _uiState.value.currentFood
-        val question = "Analise este comentário de ${comment.authorName} sobre ${food.name}: \"${comment.text}\""
-        val userMsg = ChatMessage(
-            id = "usr_${UUID.randomUUID()}",
-            isFromUser = true,
-            text = question,
-            timestampLabel = formatTimeHHmm()
-        )
-        _uiState.update {
-            it.copy(
-                chatMessages = it.chatMessages + userMsg,
-                isChatThinking = true,
-                chatError = null
-            )
-        }
+    fun openChatForComment(comment: FoodComment, onAuthorized: () -> Unit = {}) {
         viewModelScope.launch {
+            val creditCheck = repository.consumeAiCredits(FoodRepository.AI_ACTION_CREDIT_COST)
+            if (creditCheck.isFailure) {
+                openCreditsModal()
+                _uiState.update {
+                    it.copy(statusMessage = "Créditos esgotados! Recarregue via PIX para analisar comentários com IA.")
+                }
+                return@launch
+            }
+
+            val food = _uiState.value.currentFood
+            val question = "Analise este comentário de ${comment.authorName} sobre ${food.name}: \"${comment.text}\""
+            val userMsg = ChatMessage(
+                id = "usr_${UUID.randomUUID()}",
+                isFromUser = true,
+                text = question,
+                timestampLabel = formatTimeHHmm()
+            )
+            _uiState.update {
+                it.copy(
+                    chatMessages = it.chatMessages + userMsg,
+                    isChatThinking = true,
+                    chatError = null
+                )
+            }
+            onAuthorized()
+
             repository.chatWithAi(
                 userMessage = question,
                 food = food,
@@ -742,25 +807,36 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openChatForPostImage() {
-        val food = _uiState.value.currentFood
-        val prompt = "Analise a imagem principal de ${food.name} (${food.nutritionTags.joinToString(", ")}): identifique ingredientes críticos, possíveis reações e recomendações."
-        val previewUri = food.localUri ?: food.imageUrl
-        val userMsg = ChatMessage(
-            id = "usr_${UUID.randomUUID()}",
-            isFromUser = true,
-            text = prompt,
-            imageUri = previewUri,
-            timestampLabel = formatTimeHHmm()
-        )
-        _uiState.update {
-            it.copy(
-                chatMessages = it.chatMessages + userMsg,
-                isChatThinking = true,
-                chatError = null
-            )
-        }
+    fun openChatForPostImage(onAuthorized: () -> Unit = {}) {
         viewModelScope.launch {
+            val creditCheck = repository.consumeAiCredits(FoodRepository.AI_ACTION_CREDIT_COST)
+            if (creditCheck.isFailure) {
+                openCreditsModal()
+                _uiState.update {
+                    it.copy(statusMessage = "Créditos esgotados! Recarregue via PIX para analisar a imagem com IA.")
+                }
+                return@launch
+            }
+
+            val food = _uiState.value.currentFood
+            val prompt = "Analise a imagem principal de ${food.name} (${food.nutritionTags.joinToString(", ")}): identifique ingredientes críticos, possíveis reações e recomendações."
+            val previewUri = food.localUri ?: food.imageUrl
+            val userMsg = ChatMessage(
+                id = "usr_${UUID.randomUUID()}",
+                isFromUser = true,
+                text = prompt,
+                imageUri = previewUri,
+                timestampLabel = formatTimeHHmm()
+            )
+            _uiState.update {
+                it.copy(
+                    chatMessages = it.chatMessages + userMsg,
+                    isChatThinking = true,
+                    chatError = null
+                )
+            }
+            onAuthorized()
+
             repository.chatWithAi(
                 userMessage = prompt,
                 food = food,
@@ -804,62 +880,126 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Credits & Mercado Pago PIX ---
+    fun openCreditsModal() {
+        _uiState.update {
+            val cleanedState = if (it.pixPaymentState is PixPaymentState.Error || it.pixPaymentState is PixPaymentState.Approved) {
+                PixPaymentState.Idle
+            } else it.pixPaymentState
+            it.copy(showCreditsModal = true, pixPaymentState = cleanedState)
+        }
+        viewModelScope.launch {
+            val pkgs = repository.fetchCreditPackages()
+            val txs = repository.fetchTransactions()
+            repository.fetchAndSyncProfileCredits()
+            _uiState.update { it.copy(creditPackages = pkgs, creditTransactions = txs) }
+        }
+    }
+
+    fun closeCreditsModal() {
+        pixPollingJob?.cancel()
+        _uiState.update { state ->
+            val nextPaymentState = if (state.pixPaymentState is PixPaymentState.Approved || state.pixPaymentState is PixPaymentState.Error) {
+                PixPaymentState.Idle
+            } else state.pixPaymentState
+            state.copy(showCreditsModal = false, pixPaymentState = nextPaymentState)
+        }
+    }
+
+    fun resetPixPaymentFlow() {
+        pixPollingJob?.cancel()
+        _uiState.update { it.copy(pixPaymentState = PixPaymentState.Idle) }
+    }
+
+    fun selectCreditPackage(packageId: String) {
+        _uiState.update { it.copy(selectedPackageId = packageId) }
+    }
+
+    fun initiatePixPayment() {
+        val packageId = _uiState.value.selectedPackageId
+        pixPollingJob?.cancel()
+        _uiState.update { it.copy(pixPaymentState = PixPaymentState.Creating(packageId)) }
+        viewModelScope.launch {
+            repository.createPixPayment(packageId).fold(
+                onSuccess = { pending ->
+                    _uiState.update { it.copy(pixPaymentState = pending) }
+                    val txs = repository.fetchTransactions()
+                    _uiState.update { it.copy(creditTransactions = txs) }
+                    startPixPolling(pending.transactionId, pending.creditsToReceive)
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(pixPaymentState = PixPaymentState.Error(err.message ?: "Erro ao iniciar pagamento PIX."))
+                    }
+                }
+            )
+        }
+    }
+
+    fun checkPixStatusManually() {
+        val current = _uiState.value.pixPaymentState as? PixPaymentState.PendingQr ?: return
+        viewModelScope.launch {
+            repository.checkPixPaymentStatus(current.transactionId).onSuccess { resp ->
+                if (resp.status == "approved") {
+                    pixPollingJob?.cancel()
+                    val added = resp.creditsAdded ?: current.creditsToReceive
+                    val bal = resp.credits ?: (_uiState.value.session.credits + added)
+                    val txs = repository.fetchTransactions()
+                    _uiState.update {
+                        it.copy(
+                            pixPaymentState = PixPaymentState.Approved(added, bal),
+                            creditTransactions = txs,
+                            statusMessage = "Pagamento PIX aprovado! +$added créditos adicionados."
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        val latest = it.pixPaymentState
+                        if (latest is PixPaymentState.PendingQr) {
+                            it.copy(pixPaymentState = latest.copy(statusMessage = "Status atual: ${resp.status ?: "pending"}"))
+                        } else it
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startPixPolling(transactionId: String, expectedCredits: Int) {
+        pixPollingJob?.cancel()
+        pixPollingJob = viewModelScope.launch {
+            repeat(120) {
+                delay(3000L)
+                val result = repository.checkPixPaymentStatus(transactionId)
+                val body = result.getOrNull()
+                if (body?.status == "approved") {
+                    val added = body.creditsAdded ?: expectedCredits
+                    val newBalance = body.credits ?: (_uiState.value.session.credits + added)
+                    val txs = repository.fetchTransactions()
+                    _uiState.update {
+                        it.copy(
+                            pixPaymentState = PixPaymentState.Approved(added, newBalance),
+                            creditTransactions = txs,
+                            statusMessage = "Pagamento PIX aprovado! +$added créditos adicionados."
+                        )
+                    }
+                    return@launch
+                } else if (body?.status == "rejected" || body?.status == "cancelled" || body?.status == "expired") {
+                    _uiState.update {
+                        it.copy(pixPaymentState = PixPaymentState.Error("Pagamento ${body.status}. Tente gerar um novo PIX."))
+                    }
+                    return@launch
+                }
+            }
+        }
+    }
+
     private fun formatTimeHHmm(): String {
         return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
     }
 
-    private fun buildContextualComments(food: FoodItem): List<FoodComment> {
-        val tagsJoined = food.nutritionTags.joinToString(", ").ifBlank { "composição mista" }
-        return listOf(
-            FoodComment(
-                id = "ctx_crit_${food.id}",
-                foodId = food.id,
-                category = CommentCategory.CRITICAL,
-                authorName = "Nutri Juliana",
-                authorHandle = "nutri.juliana",
-                authorInitials = "NJ",
-                avatarColorHex = 0xFF6D4C41,
-                timeAgo = "3 min atrás",
-                text = "Atenção aos marcadores ($tagsJoined) em ${food.name}. Avalie a frequência semanal.",
-                likesCount = 10,
-                decisorCount = 9,
-                decisorAvatars = listOf("M" to 0xFF5C6BC0, "A" to 0xFFE53935),
-                aiScientificNote = "Análise baseada nos ingredientes: ${food.ingredients.take(4).joinToString(", ")}.",
-                aiAccuracyPercent = 88
-            ),
-            FoodComment(
-                id = "ctx_alert_${food.id}",
-                foodId = food.id,
-                category = CommentCategory.ALERT,
-                authorName = "Dr. Food",
-                authorHandle = "dr.food",
-                authorInitials = "DF",
-                avatarColorHex = 0xFFF57C00,
-                timeAgo = "8 min atrás",
-                text = "Verifique possíveis sensibilidades individuais nos ingredientes listados antes do consumo.",
-                likesCount = 5,
-                decisorCount = 6,
-                decisorAvatars = listOf("R" to 0xFFD81B60)
-            ),
-            FoodComment(
-                id = "ctx_pos_${food.id}",
-                foodId = food.id,
-                category = CommentCategory.POSITIVE,
-                authorName = "Coach Lucas",
-                authorHandle = "coach.lucas",
-                authorInitials = "CL",
-                avatarColorHex = 0xFF2E7D32,
-                timeAgo = "12 min atrás",
-                text = "Quando combinado com fibras e boa hidratação, pode compor uma refeição equilibrada.",
-                likesCount = 14,
-                decisorCount = 8,
-                decisorAvatars = listOf("B" to 0xFF2E7D32)
-            )
-        )
-    }
-
     override fun onCleared() {
         super.onCleared()
+        pixPollingJob?.cancel()
         musicPlayer.stop()
         repository.stopRealtime()
     }
