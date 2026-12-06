@@ -2,8 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   BarChart2,
   Camera,
-  CloudCheck,
-  CloudOff,
   History,
   Image,
   Info,
@@ -21,22 +19,23 @@ import {
 } from 'lucide-react';
 import type { User } from '@supabase/supabase-js';
 import type { ExternalFoodRecord, PersonalListItem } from '../types';
-import { isSupabaseConfigured, signInWeb, signOutWeb, signUpWeb } from '../lib/supabase';
+import { signInWeb, signOutWeb, signUpWeb, uploadProfileAvatar } from '../lib/supabase';
 import { searchFoodDatabasesWeb } from '../lib/foodDatabases';
 
 export const AuthModal: React.FC<{
   user: User | null;
   points: number;
-  credits: number;
-  onOpenCredits: () => void;
+  onUserUpdated: (user: User) => void;
   onClose: () => void;
   onStatus: (msg: string) => void;
-}> = ({ user, points, credits, onOpenCredits, onClose, onStatus }) => {
+}> = ({ user, points, onUserUpdated, onClose, onStatus }) => {
   const [isRegister, setIsRegister] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarError, setAvatarError] = useState('');
   const [err, setErr] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -46,7 +45,7 @@ export const AuthModal: React.FC<{
     try {
       if (isRegister) {
         await signUpWeb(email, password, name);
-        onStatus('Conta criada com 50 créditos gratuitos!');
+        onStatus('Conta criada com sucesso!');
       } else {
         await signInWeb(email, password);
         onStatus('Login realizado no Supabase!');
@@ -59,57 +58,67 @@ export const AuthModal: React.FC<{
     }
   };
 
+  const handleAvatarChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !user) return;
+
+    setAvatarBusy(true);
+    setAvatarError('');
+    try {
+      const updatedUser = await uploadProfileAvatar(file, user);
+      onUserUpdated(updatedUser);
+      onStatus('Foto do perfil atualizada.');
+    } catch (error) {
+      setAvatarError(error instanceof Error ? error.message : 'Não foi possível salvar a foto do perfil.');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const displayName = user
+    ? (user.user_metadata?.display_name as string | undefined) || user.email || 'Usuário'
+    : '';
+  const avatarUrl = user?.user_metadata?.avatar_url as string | undefined;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
       <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl">
         <div className="flex items-center justify-between">
-          <h2 className="font-display text-lg font-bold">Conta & Sincronização Supabase</h2>
+          <h2 className="font-display text-lg font-bold">Conta e perfil</h2>
           <button onClick={onClose} className="rounded-full p-1.5 hover:bg-gray-100">
             <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <div
-          className={`mt-3 flex items-center gap-2.5 rounded-xl border p-3 text-xs ${
-            isSupabaseConfigured
-              ? 'border-green-600 bg-green-50 text-green-900'
-              : 'border-red-500 bg-red-50 text-red-900'
-          }`}
-        >
-          {isSupabaseConfigured ? <CloudCheck className="h-5 w-5 shrink-0" /> : <CloudOff className="h-5 w-5 shrink-0" />}
-          <span>
-            {isSupabaseConfigured
-              ? 'Conectado ao Supabase (Auth, Postgres, Storage, Realtime)'
-              : 'Configure VITE_SUPABASE_ANON_KEY no .env para persistência na nuvem.'}
-          </span>
-        </div>
-
-        <div className="mt-3 flex items-center justify-between rounded-xl border border-green-200 bg-green-50/70 px-3.5 py-2.5">
-          <div>
-            <p className="text-[11px] font-medium text-green-900/75">Créditos de IA disponíveis</p>
-            <p className="text-sm font-extrabold text-gray-900">
-              {credits} créditos <span className="text-xs font-semibold text-green-700">(≈ {Math.floor(credits / 5)} análises)</span>
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onOpenCredits();
-            }}
-            className="rounded-xl bg-[#1F8A4C] px-3 py-1.5 text-xs font-bold text-white hover:bg-green-800"
-          >
-            Depositar PIX
           </button>
         </div>
 
         {user ? (
           <div className="mt-4 space-y-3">
             <div className="rounded-xl border border-gray-200 p-4">
-              <p className="font-bold text-gray-900">
-                {(user.user_metadata?.display_name as string) || user.email}
-              </p>
-              <p className="text-xs text-gray-500">{user.email}</p>
+              <div className="flex items-center gap-3">
+                <span className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full bg-green-100 text-lg font-bold text-green-800">
+                  {avatarUrl ? (
+                    <img src={avatarUrl} alt={`Foto de ${displayName}`} className="h-full w-full object-cover" />
+                  ) : (
+                    displayName.slice(0, 1).toUpperCase()
+                  )}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-bold text-gray-900">{displayName}</p>
+                  <p className="truncate text-xs text-gray-500">{user.email}</p>
+                  <label className="mt-1 inline-flex cursor-pointer items-center gap-1 text-xs font-bold text-green-700 hover:text-green-800">
+                    <Upload className="h-3.5 w-3.5" />
+                    {avatarBusy ? 'Enviando foto...' : 'Alterar foto'}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      className="hidden"
+                      disabled={avatarBusy}
+                      onChange={handleAvatarChange}
+                    />
+                  </label>
+                </div>
+              </div>
+              {avatarError && <p className="mt-2 text-xs text-red-600">{avatarError}</p>}
               <p className="mt-2 text-xs font-bold text-green-700">{points} pontos de leitura consciente</p>
             </div>
             <button
@@ -280,7 +289,7 @@ export const ScannerModal: React.FC<{
                 <span>{cameraReady ? 'Câmera pronta ao vivo' : 'Modo foto/galeria'}</span>
               </div>
               <span className="rounded-full bg-green-700 px-2.5 py-0.5 text-[11px] font-bold">
-                Cloudflare Vision
+                Cloudflare IA · 5 créditos
               </span>
             </div>
 

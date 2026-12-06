@@ -45,8 +45,12 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
   onClose
 }) => {
   const filteredComments = [...post.comments]
-    .filter((c) => c.category === selectedCategory)
-    .sort((a, b) => Number(b.isMarkedDecisor) - Number(a.isMarkedDecisor) || b.decisorCount - a.decisorCount);
+    .filter((comment) => comment.category === selectedCategory)
+    .sort(
+      (a, b) =>
+        Number(b.isMarkedDecisor) - Number(a.isMarkedDecisor) ||
+        b.decisorCount - a.decisorCount
+    );
 
   const tabs: { key: CommentCategory; label: string; colorClass: string; barClass: string }[] = [
     { key: 'critical', label: 'Críticos', colorClass: 'text-red-600', barClass: 'bg-red-600' },
@@ -56,9 +60,8 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-0 sm:p-4">
-      <div className="flex h-full w-full max-w-[440px] flex-col bg-white shadow-2xl sm:h-[90vh] sm:rounded-3xl sm:overflow-hidden">
-        {/* Top bar */}
-        <header className="flex items-center justify-between px-4 py-3 border-b border-gray-100">
+      <div className="flex h-full w-full max-w-[440px] flex-col overflow-hidden bg-white shadow-2xl sm:h-[90vh] sm:rounded-3xl">
+        <header className="flex shrink-0 items-center justify-between border-b border-gray-100 px-4 py-3">
           <button
             onClick={onClose}
             className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-gray-100"
@@ -76,8 +79,7 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
           </button>
         </header>
 
-        {/* Underline Tabs */}
-        <div className="grid grid-cols-3 border-b border-gray-200 px-3">
+        <div className="grid shrink-0 grid-cols-3 border-b border-gray-200 px-3">
           {tabs.map((tab) => {
             const active = tab.key === selectedCategory;
             return (
@@ -97,8 +99,7 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
           })}
         </div>
 
-        {/* Comments list */}
-        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4">
+        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3">
           {filteredComments.length === 0 && (
             <p className="py-12 text-center text-sm text-gray-500">
               Nenhum comentário nesta categoria ainda.
@@ -109,16 +110,14 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
               comment.category === 'critical'
                 ? 'bg-red-600'
                 : comment.category === 'alert'
-                ? 'bg-amber-500'
-                : 'bg-green-600';
+                  ? 'bg-amber-500'
+                  : 'bg-green-600';
 
             return (
               <div key={comment.id} className="border-b border-gray-100 pb-3.5 last:border-0">
                 <div
                   className={`rounded-2xl transition-colors ${
-                    comment.isMarkedDecisor
-                      ? 'border border-green-500/70 bg-green-50/75 p-2.5'
-                      : 'p-0.5'
+                    comment.isMarkedDecisor ? 'border border-green-500/70 bg-green-50/75 p-2.5' : 'p-0.5'
                   }`}
                 >
                   {comment.isMarkedDecisor && (
@@ -142,9 +141,7 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
                         >
                           {comment.authorInitials}
                         </span>
-                        <span className="truncate text-xs font-bold text-gray-900">
-                          {comment.authorHandle}
-                        </span>
+                        <span className="truncate text-xs font-bold text-gray-900">{comment.authorHandle}</span>
                         <span className="text-xs text-gray-400">· {comment.timeAgo}</span>
                         <button
                           onClick={() => onAnalyzeComment(comment)}
@@ -155,9 +152,7 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
                           <Sparkles className="h-4 w-4" />
                         </button>
                       </div>
-
                       <p className="mt-1 text-[13px] leading-snug text-gray-800">{comment.text}</p>
-
                       <div className="mt-2 flex items-center justify-between">
                         <div className="flex items-center gap-4">
                           <button
@@ -185,7 +180,6 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
                   </div>
                 </div>
 
-                {/* "é um decisor?" + Decisor avatars */}
                 <div className="mt-2.5 flex items-center justify-between gap-2">
                   <button
                     onClick={() => onToggleDecisor(comment)}
@@ -199,7 +193,6 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
                     <span>é um decisor?</span>
                     <ThumbsUp className="h-3.5 w-3.5" />
                   </button>
-
                   <div className="flex items-center gap-1.5">
                     <span className="text-xs font-bold text-gray-800">Decisor</span>
                     <div className="flex -space-x-1.5">
@@ -212,20 +205,19 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
                           ]
                       )
                         .slice(0, 5)
-                        .map((av, idx) => (
+                        .map((avatar, index) => (
                           <span
-                            key={idx}
+                            key={index}
                             className="flex h-5 w-5 items-center justify-center rounded-full border border-white text-[8px] font-bold text-white"
-                            style={{ backgroundColor: av.bg }}
+                            style={{ backgroundColor: avatar.bg }}
                           >
-                            {av.initials}
+                            {avatar.initials}
                           </span>
                         ))}
                     </div>
                   </div>
                 </div>
 
-                {/* Responder... + Análise IA + Share */}
                 <div className="mt-2 flex items-center gap-2">
                   <button
                     onClick={() => onOpenReply(comment)}
@@ -252,16 +244,16 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
 
                 {comment.replies.length > 0 && (
                   <div className="mt-2 ml-3 space-y-2 rounded-xl border border-gray-200 bg-gray-50 p-2.5">
-                    {comment.replies.map((r) => (
-                      <div key={r.id} className="flex items-center justify-between gap-2">
+                    {comment.replies.map((reply) => (
+                      <div key={reply.id} className="flex items-center justify-between gap-2">
                         <div className="min-w-0 flex-1 text-xs text-gray-700">
                           <p className="font-semibold text-gray-900">
-                            {r.authorName} <span className="font-normal text-gray-400">· {r.timeAgo}</span>
+                            {reply.authorName} <span className="font-normal text-gray-400">· {reply.timeAgo}</span>
                           </p>
-                          <p>{r.text}</p>
+                          <p>{reply.text}</p>
                         </div>
                         <button
-                          onClick={() => onReplyToReply(comment, r)}
+                          onClick={() => onReplyToReply(comment, reply)}
                           className="shrink-0 rounded-full border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-green-800 hover:bg-green-50"
                         >
                           Responder
@@ -275,8 +267,7 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
           })}
         </div>
 
-        {/* Bottom Navigation Bar */}
-        <nav className="grid grid-cols-4 border-t border-gray-200 bg-white py-2">
+        <nav className="grid shrink-0 grid-cols-4 border-t border-gray-200 bg-white py-2">
           <button
             onClick={() => {
               onClose();

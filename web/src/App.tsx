@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
@@ -6,7 +6,6 @@ import {
   MessageCircle,
   MoreHorizontal,
   Music,
-  Plus,
   Search,
   Sparkles,
   Trophy,
@@ -17,28 +16,37 @@ import {
 import type { User } from '@supabase/supabase-js';
 import { SEED_FEED_POSTS } from './data/seedFeed';
 import {
-  AI_ACTION_CREDIT_COST,
-  DEFAULT_CREDIT_PACKAGES,
-  INITIAL_FREE_CREDITS,
-  checkPixStatusWeb,
-  consumeAiCreditsWeb,
-  createPixPaymentWeb,
   fetchCommentsForFood,
   fetchCreditPackagesWeb,
+  fetchFoodDecisionStats,
+  fetchFoodAteLikeStats,
   fetchProfileCredits,
   fetchRemoteFoodPosts,
   fetchTransactionsWeb,
   insertRemoteComment,
+  createPixPaymentWeb,
+  checkPixStatusWeb,
+  consumeAiCreditsWeb,
+  DEFAULT_CREDIT_PACKAGES,
+  INITIAL_FREE_CREDITS,
+  AI_ACTION_CREDIT_COST,
   persistCommentDecisor,
   persistCommentLike,
   persistDecision,
+  persistFoodAteLike,
   persistPostLike,
   persistPreference,
   saveFoodScanPost,
   supabase,
   uploadFoodScanImage
 } from './lib/supabase';
-import { chatNutritionWeb } from './lib/cloudflareAi';
+import {
+  analyzeFoodImageWeb,
+  chatNutritionWeb,
+  crossAnalyzeCommentWeb,
+  findSimilarCommunityFoodPostsWeb
+} from './lib/cloudflareAi';
+import { searchFoodDatabasesWeb } from './lib/foodDatabases';
 import type {
   AiCrossAnalysis,
   ChatMessage,
@@ -60,44 +68,6 @@ import { ChatAiModal } from './components/ChatAiModal';
 import { CreditsDepositModal } from './components/CreditsDepositModal';
 import { AuthModal, FoodDbSearchModal, PersonalListsModal, ScannerModal } from './components/Overlays';
 
-function findMostSimilarPost(
-  hints: string[],
-  catalog: FoodPost[]
-): { matched: FoodPost; similarityPercent: number } {
-  const fallback = catalog[0] || SEED_FEED_POSTS[0];
-  const tokens = hints
-    .join(' ')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .split(/[^a-z0-9]+/)
-    .filter((t) => t.length >= 3);
-
-  let best = fallback;
-  let bestHits = 0;
-
-  for (const candidate of catalog) {
-    if (candidate.comments.length === 0) continue;
-    const haystack = [candidate.name, candidate.description, ...candidate.nutritionTags, ...candidate.ingredients]
-      .join(' ')
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '');
-
-    let hits = 0;
-    for (const token of tokens) {
-      if (haystack.includes(token)) hits += 1;
-    }
-    if (hits > bestHits) {
-      bestHits = hits;
-      best = candidate;
-    }
-  }
-
-  const similarityPercent = bestHits > 0 ? Math.min(96, 84 + bestHits * 3) : 86;
-  return { matched: best, similarityPercent };
-}
-
 const QUESTIONS = [
   { key: 'gluten_allergy', question: 'Você tem alergia a glúten?', options: ['Sim, tenho', 'Sensibilidade leve', 'Não tenho'] },
   { key: 'lactose_intolerance', question: 'Você tem intolerância à lactose?', options: ['Sim, tenho', 'Moderada', 'Não tenho'] },
@@ -108,8 +78,26 @@ export default function App() {
   const [posts, setPosts] = useState<FoodPost[]>(SEED_FEED_POSTS);
   const [activeIndex, setActiveIndex] = useState(0);
   const [selectedCategory, setSelectedCategory] = useState<CommentCategory>('critical');
+  const [chatNavigationRequest, setChatNavigationRequest] = useState<{
+    postId: string;
+    requestId: number;
+  } | null>(null);
+  const chatNavigationRequestCounter = useRef(0);
   const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [points, setPoints] = useState<number>(() => Number(localStorage.getItem('ea_points') || '0'));
+  const [credits, setCredits] = useState<number>(() => {
+    const stored = localStorage.getItem('ea_guest_credits');
+    const parsed = stored === null ? INITIAL_FREE_CREDITS : Number(stored);
+    return Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : INITIAL_FREE_CREDITS;
+  });
+  const [creditPackages, setCreditPackages] = useState<CreditPackage[]>(DEFAULT_CREDIT_PACKAGES);
+  const [transactions, setTransactions] = useState<PixTransaction[]>([]);
+  const [pixPayment, setPixPayment] = useState<PixPaymentState | null>(null);
+  const [isGeneratingPix, setIsGeneratingPix] = useState(false);
+  const [isCheckingPixStatus, setIsCheckingPixStatus] = useState(false);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
+  const pixCheckInFlightRef = useRef(false);
   const [personalLists, setPersonalLists] = useState<PersonalListItem[]>(() => {
     try {
       return JSON.parse(localStorage.getItem('ea_lists') || '[]');
@@ -135,24 +123,15 @@ export default function App() {
 
   const [showCommentsModal, setShowCommentsModal] = useState(false);
   const [showChatAiModal, setShowChatAiModal] = useState(false);
+  const [showCreditsModal, setShowCreditsModal] = useState(false);
+  const [chatFoodPostId, setChatFoodPostId] = useState<string | null>(null);
+  const [autoResearchOnChatOpen, setAutoResearchOnChatOpen] = useState(true);
+  const [autoDownloadReportRequestId, setAutoDownloadReportRequestId] = useState(0);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showScannerModal, setShowScannerModal] = useState(false);
   const [showListsModal, setShowListsModal] = useState(false);
   const [showDbModal, setShowDbModal] = useState(false);
   const [showQuestionDialog, setShowQuestionDialog] = useState(false);
-
-  const [credits, setCredits] = useState<number>(() => {
-    const saved = localStorage.getItem('ea_credits');
-    const parsed = saved !== null ? Number(saved) : INITIAL_FREE_CREDITS;
-    return Number.isFinite(parsed) ? parsed : INITIAL_FREE_CREDITS;
-  });
-  const [creditPackages, setCreditPackages] = useState<CreditPackage[]>(DEFAULT_CREDIT_PACKAGES);
-  const [creditTransactions, setCreditTransactions] = useState<PixTransaction[]>([]);
-  const [showCreditsModal, setShowCreditsModal] = useState(false);
-  const [pixPayment, setPixPayment] = useState<PixPaymentState | null>(null);
-  const [isGeneratingPix, setIsGeneratingPix] = useState(false);
-  const [isCheckingPix, setIsCheckingPix] = useState(false);
-  const [pixError, setPixError] = useState<string | null>(null);
 
   const [isChatThinking, setIsChatThinking] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
@@ -185,41 +164,109 @@ export default function App() {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const musicTimerRef = useRef<number | null>(null);
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const foodDataRequestsRef = useRef(new Map<string, Promise<ExternalFoodRecord[] | null>>());
+  const similarityRequestsRef = useRef(new Set<string>());
+  const foodAteMutationVersionsRef = useRef(new Map<string, number>());
+  const foodDecisionMutationVersionsRef = useRef(new Map<string, number>());
 
   const activePost = posts[activeIndex] || posts[0];
+  const chatFoodPost = chatFoodPostId
+    ? posts.find((post) => post.id === chatFoodPostId) || null
+    : null;
+  const openFoodChatModal = (post: FoodPost = activePost, autoResearch = true) => {
+    setChatFoodPostId(post.id);
+    setAutoResearchOnChatOpen(autoResearch);
+    setAutoDownloadReportRequestId(0);
+    setShowChatAiModal(true);
+  };
+  const openFoodReportModal = (post: FoodPost) => {
+    setChatFoodPostId(post.id);
+    setAutoResearchOnChatOpen(true);
+    setAutoDownloadReportRequestId((requestId) => requestId + 1);
+    setShowChatAiModal(true);
+  };
+  const openGeneralChatModal = () => {
+    setChatFoodPostId(null);
+    setAutoResearchOnChatOpen(true);
+    setAutoDownloadReportRequestId(0);
+    setShowChatAiModal(true);
+  };
+  const handleUserUpdated = (updatedUser: User) => {
+    setUser(updatedUser);
+    const authorName =
+      (updatedUser.user_metadata?.display_name as string | undefined) ||
+      updatedUser.email?.split('@')[0] ||
+      'Usuário';
+    const authorAvatarUrl = updatedUser.user_metadata?.avatar_url as string | undefined;
+    setPosts((currentPosts) =>
+      currentPosts.map((post) =>
+        post.authorId === updatedUser.id
+          ? {
+              ...post,
+              authorName,
+              authorHandle: `@${authorName.toLowerCase().replace(/\s+/g, '.')}`,
+              authorAvatarUrl
+            }
+          : post
+      )
+    );
+  };
   const currentQuestion = QUESTIONS[questionIdx % QUESTIONS.length];
+  const foodPostIdsKey = posts.map((post) => post.id).join('\u001f');
 
-  // Supabase Auth session listener & initial feed + credits hydration
+  // Supabase Auth session listener & initial feed hydration
   useEffect(() => {
-    fetchCreditPackagesWeb().then(setCreditPackages);
-
-    if (!supabase) return;
-    supabase.auth.getUser().then(({ data }) => setUser(data.user ?? null));
+    if (!supabase) {
+      setAuthReady(true);
+      return;
+    }
+    supabase.auth.getSession()
+      .then(({ data, error }) => {
+        if (error) throw error;
+        setUser(data.session?.user ?? null);
+      })
+      .catch((error) => {
+        setToast(error instanceof Error ? `Não foi possível validar a sessão: ${error.message}` : 'Não foi possível validar a sessão.');
+      })
+      .finally(() => setAuthReady(true));
     const { data: sub } = supabase.auth.onAuthStateChange((_evt, session) => {
       setUser(session?.user ?? null);
+      setAuthReady(true);
     });
 
-    fetchRemoteFoodPosts().then(async (remotePosts) => {
-      if (remotePosts.length === 0) return;
-      const hydrated = await Promise.all(
-        remotePosts.map(async (p) => {
-          const comments = await fetchCommentsForFood(p.id);
-          return { ...p, comments: comments.length ? comments : p.comments };
-        })
-      );
-      setPosts((prev) => {
-        const existingIds = new Set(prev.map((p) => p.id));
-        return [...hydrated.filter((p) => !existingIds.has(p.id)), ...prev];
+    fetchRemoteFoodPosts()
+      .then(async (remotePosts) => {
+        if (remotePosts.length === 0) return;
+        const hydrated = await Promise.all(
+          remotePosts.map(async (p) => {
+            const comments = await fetchCommentsForFood(p.id);
+            return { ...p, comments: comments.length ? comments : p.comments };
+          })
+        );
+        setPosts((prev) => {
+          const existingIds = new Set(prev.map((p) => p.id));
+          return [...hydrated.filter((p) => !existingIds.has(p.id)), ...prev];
+        });
+      })
+      .catch((error) => {
+        setToast(
+          error instanceof Error ? `Não foi possível carregar o feed: ${error.message}` : 'Não foi possível carregar o feed.'
+        );
       });
-    });
 
     const channel = supabase
       .channel('public:comments')
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'comments' }, async () => {
-        const latestComments = await fetchCommentsForFood(activePost.id);
-        if (latestComments.length > 0) {
-          setPosts((prev) =>
-            prev.map((p) => (p.id === activePost.id ? { ...p, comments: latestComments } : p))
+        try {
+          const latestComments = await fetchCommentsForFood(activePost.id);
+          if (latestComments.length > 0) {
+            setPosts((prev) =>
+              prev.map((p) => (p.id === activePost.id ? { ...p, comments: latestComments } : p))
+            );
+          }
+        } catch (error) {
+          setToast(
+            error instanceof Error ? `Não foi possível atualizar os comentários: ${error.message}` : 'Não foi possível atualizar os comentários.'
           );
         }
       })
@@ -231,79 +278,272 @@ export default function App() {
     };
   }, []);
 
-  // Sync user credits, transactions & Realtime Mercado Pago PIX updates when signed in
   useEffect(() => {
-    if (!supabase || !user) return;
-    fetchProfileCredits(user.id).then((remoteCredits) => {
-      if (typeof remoteCredits === 'number') {
-        setCredits(remoteCredits);
-        localStorage.setItem('ea_credits', String(remoteCredits));
-      }
-    });
-    fetchTransactionsWeb(user.id).then(setCreditTransactions);
+    let cancelled = false;
+    setPaymentError(null);
+    setPixPayment(null);
+    if (!user) {
+      const stored = localStorage.getItem('ea_guest_credits');
+      const parsed = stored === null ? INITIAL_FREE_CREDITS : Number(stored);
+      setCredits(Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : INITIAL_FREE_CREDITS);
+      setTransactions([]);
+      return () => {
+        cancelled = true;
+      };
+    }
 
-    const userChannel = supabase
-      .channel(`user-wallet-${user.id}`)
+    void Promise.all([fetchProfileCredits(user.id), fetchTransactionsWeb(user.id)])
+      .then(([balance, history]) => {
+        if (cancelled) return;
+        setCredits(balance);
+        setTransactions(history);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setPaymentError(
+            error instanceof Error ? error.message : 'Não foi possível carregar o saldo de créditos.'
+          );
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
+
+  const consumeAiAction = async (): Promise<'ok' | 'insufficient' | 'error' | 'session'> => {
+    if (!authReady) {
+      setToast('Aguarde a validação da sua sessão antes de usar a IA.');
+      return 'session';
+    }
+
+    try {
+      const result = await consumeAiCreditsWeb(user);
+      setCredits(result.remaining);
+      if (!result.ok) {
+        setPaymentError(null);
+        setShowCreditsModal(true);
+        setToast(`Esta análise usa ${AI_ACTION_CREDIT_COST} créditos. Adicione créditos para continuar.`);
+        return 'insufficient';
+      }
+      return 'ok';
+    } catch (error) {
+      setToast(
+        error instanceof Error
+          ? `Não foi possível validar seus créditos: ${error.message}`
+          : 'Não foi possível validar seus créditos.'
+      );
+      return 'error';
+    }
+  };
+
+  const handleGeneratePix = async (packageId: string) => {
+    if (!user) {
+      setShowCreditsModal(false);
+      setShowAuthModal(true);
+      return;
+    }
+
+    setIsGeneratingPix(true);
+    setPaymentError(null);
+    try {
+      const payment = await createPixPaymentWeb(packageId);
+      setPixPayment(payment);
+      setTransactions(await fetchTransactionsWeb(user.id));
+    } catch (error) {
+      setPaymentError(
+        error instanceof Error ? error.message : 'Não foi possível gerar o pagamento PIX.'
+      );
+    } finally {
+      setIsGeneratingPix(false);
+    }
+  };
+
+  const handleCheckPixStatus = useCallback(async (transactionId: string, quiet = false) => {
+    if (!user || pixCheckInFlightRef.current) return;
+    pixCheckInFlightRef.current = true;
+    if (!quiet) setIsCheckingPixStatus(true);
+    try {
+      const result = await checkPixStatusWeb(transactionId);
+      setPixPayment((current) =>
+        current?.transactionId === transactionId
+          ? { ...current, status: result.status }
+          : current
+      );
+      if (result.status === 'approved') {
+        const balance = result.creditsBalance ?? (await fetchProfileCredits(user.id));
+        setCredits(balance);
+        if (!quiet) setToast('Pagamento confirmado. Seus créditos já estão disponíveis.');
+      }
+      if (['approved', 'rejected', 'cancelled', 'expired'].includes(result.status)) {
+        setTransactions(await fetchTransactionsWeb(user.id));
+      }
+      setPaymentError(null);
+    } catch (error) {
+      setPaymentError(
+        error instanceof Error ? error.message : 'Não foi possível consultar o pagamento PIX.'
+      );
+    } finally {
+      pixCheckInFlightRef.current = false;
+      if (!quiet) setIsCheckingPixStatus(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (!user || !pixPayment) return;
+    const finished = ['approved', 'rejected', 'cancelled', 'expired'].includes(pixPayment.status);
+    if (finished) return;
+
+    const transactionId = pixPayment.transactionId;
+    const timerId = window.setInterval(() => {
+      void handleCheckPixStatus(transactionId, true);
+    }, 3000);
+    const channel = supabase
+      ?.channel(`credits-${user.id}`)
       .on(
         'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'profiles', filter: `id=eq.${user.id}` },
-        (payload) => {
-          const nextCredits = payload.new?.credits;
-          if (typeof nextCredits === 'number') {
-            setCredits(nextCredits);
-            localStorage.setItem('ea_credits', String(nextCredits));
-          }
-        }
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'transactions',
+          filter: `user_id=eq.${user.id}`
+        },
+        () => void handleCheckPixStatus(transactionId, true)
       )
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'transactions', filter: `user_id=eq.${user.id}` },
-        async (payload) => {
-          const nextRow = payload.new as Record<string, unknown> | undefined;
-          if (nextRow?.status === 'approved') {
-            setPixPayment((curr) =>
-              curr && curr.transactionId === nextRow.id ? { ...curr, status: 'approved' } : curr
-            );
-            const refreshed = await fetchProfileCredits(user.id);
-            if (typeof refreshed === 'number') {
-              setCredits(refreshed);
-              localStorage.setItem('ea_credits', String(refreshed));
-            }
-            setToast('Pagamento PIX aprovado! Créditos liberados.');
-          }
-          fetchTransactionsWeb(user.id).then(setCreditTransactions);
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'profiles',
+          filter: `id=eq.${user.id}`
+        },
+        (payload) => {
+          const balance = (payload.new as Record<string, unknown>).credits;
+          if (typeof balance === 'number' && balance >= 0) setCredits(balance);
         }
       )
       .subscribe();
 
     return () => {
-      supabase?.removeChannel(userChannel);
+      window.clearInterval(timerId);
+      if (channel) void supabase?.removeChannel(channel);
     };
-  }, [user]);
+  }, [user?.id, pixPayment?.transactionId, pixPayment?.status, handleCheckPixStatus]);
 
-  // Polling fallback every 3s while a PIX QR code is pending
   useEffect(() => {
-    if (!pixPayment || pixPayment.status === 'approved') return;
-    const timer = window.setInterval(async () => {
-      const res = await checkPixStatusWeb(pixPayment.transactionId);
-      if (res.status === 'approved') {
-        setPixPayment((curr) => (curr ? { ...curr, status: 'approved' } : curr));
-        if (typeof res.credits === 'number') {
-          setCredits(res.credits);
-          localStorage.setItem('ea_credits', String(res.credits));
-        } else if (user) {
-          const refreshed = await fetchProfileCredits(user.id);
-          if (typeof refreshed === 'number') {
-            setCredits(refreshed);
-            localStorage.setItem('ea_credits', String(refreshed));
-          }
+    if (!showCreditsModal) return;
+    let cancelled = false;
+    void fetchCreditPackagesWeb()
+      .then((packages) => {
+        if (!cancelled) setCreditPackages(packages);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setPaymentError(
+            error instanceof Error ? error.message : 'Não foi possível carregar os pacotes.'
+          );
         }
-        if (user) fetchTransactionsWeb(user.id).then(setCreditTransactions);
-        setToast('Pagamento PIX aprovado! Créditos liberados.');
-      }
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [pixPayment, user]);
+      });
+    if (user) {
+      void fetchTransactionsWeb(user.id)
+        .then((history) => {
+          if (!cancelled) setTransactions(history);
+        })
+        .catch((error) => {
+          if (!cancelled) {
+            setPaymentError(
+              error instanceof Error ? error.message : 'Não foi possível carregar o histórico de pagamentos.'
+            );
+          }
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [showCreditsModal, user?.id]);
+
+  useEffect(() => {
+    const foodIds = posts.map((post) => post.id);
+    const requestVersions = new Map<string, number>();
+    for (const foodId of foodIds) {
+      requestVersions.set(foodId, foodAteMutationVersionsRef.current.get(foodId) ?? 0);
+    }
+
+    let cancelled = false;
+    void fetchFoodAteLikeStats(foodIds)
+      .then((stats) => {
+        if (cancelled) return;
+        setPosts((previousPosts) =>
+          previousPosts.map((post) => {
+            const requestedVersion = requestVersions.get(post.id) ?? 0;
+            const currentVersion = foodAteMutationVersionsRef.current.get(post.id) ?? 0;
+            if (currentVersion !== requestedVersion) return post;
+
+            const postStats = stats[post.id];
+            return {
+              ...post,
+              ateCount: postStats?.count ?? 0,
+              hasEaten: postStats?.hasEaten ?? false
+            };
+          })
+        );
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setToast(
+            error instanceof Error
+              ? `Não foi possível carregar quem já comeu: ${error.message}`
+              : 'Não foi possível carregar quem já comeu.'
+          );
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [foodPostIdsKey, user?.id]);
+
+  useEffect(() => {
+    const foodIds = posts.map((post) => post.id);
+    const requestVersions = new Map<string, number>();
+    for (const foodId of foodIds) {
+      requestVersions.set(foodId, foodDecisionMutationVersionsRef.current.get(foodId) ?? 0);
+    }
+
+    let cancelled = false;
+    void fetchFoodDecisionStats(foodIds)
+      .then((stats) => {
+        if (cancelled) return;
+        setPosts((previousPosts) =>
+          previousPosts.map((post) => {
+            const requestedVersion = requestVersions.get(post.id) ?? 0;
+            const currentVersion = foodDecisionMutationVersionsRef.current.get(post.id) ?? 0;
+            if (currentVersion !== requestedVersion) return post;
+
+            const postStats = stats[post.id];
+            return postStats
+              ? { ...post, goodDecisionCount: postStats.good, badDecisionCount: postStats.bad }
+              : post;
+          })
+        );
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          const message =
+            error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
+              ? error.message
+              : 'Não foi possível carregar as decisões.';
+          setToast(
+            `Não foi possível carregar as decisões: ${message}`
+          );
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [foodPostIdsKey, user?.id]);
 
   // 30s Reading Timer + Reward
   useEffect(() => {
@@ -366,7 +606,23 @@ export default function App() {
   const handleFeedScroll = () => {
     const el = feedRef.current;
     if (!el) return;
-    const idx = Math.round(el.scrollTop / el.clientHeight);
+
+    const feedBounds = el.getBoundingClientRect();
+    const items = el.querySelectorAll<HTMLElement>('.tiktok-snap-item');
+    let idx = 0;
+    let largestVisibleHeight = -1;
+    items.forEach((item, index) => {
+      const bounds = item.getBoundingClientRect();
+      const visibleHeight = Math.max(
+        0,
+        Math.min(bounds.bottom, feedBounds.bottom) - Math.max(bounds.top, feedBounds.top)
+      );
+      if (visibleHeight > largestVisibleHeight) {
+        largestVisibleHeight = visibleHeight;
+        idx = index;
+      }
+    });
+
     if (idx !== activeIndex && idx >= 0 && idx < posts.length) {
       setActiveIndex(idx);
       setElapsedSeconds(0);
@@ -377,7 +633,11 @@ export default function App() {
   const scrollToPost = (idx: number) => {
     const el = feedRef.current;
     if (!el) return;
-    el.scrollTo({ top: idx * el.clientHeight, behavior: 'smooth' });
+    const target = el.querySelectorAll<HTMLElement>('.tiktok-snap-item')[idx];
+    if (!target) return;
+
+    const top = el.scrollTop + target.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    el.scrollTo({ top, behavior: 'smooth' });
   };
 
   const handleTogglePostLike = async (post: FoodPost) => {
@@ -387,6 +647,48 @@ export default function App() {
       prev.map((p) => (p.id === post.id ? { ...p, isLiked: liked, likesCount: newCount } : p))
     );
     await persistPostLike(post.id, newCount, liked, user);
+  };
+
+  const handleToggleFoodAte = async (post: FoodPost) => {
+    if (!user) {
+      setToast('Entre na sua conta para registrar que já comeu este alimento.');
+      setShowAuthModal(true);
+      return;
+    }
+
+    const hasEaten = !post.hasEaten;
+    const previousCount = post.ateCount ?? 0;
+    const nextCount = Math.max(0, previousCount + (hasEaten ? 1 : -1));
+    const mutationVersion = (foodAteMutationVersionsRef.current.get(post.id) ?? 0) + 1;
+    foodAteMutationVersionsRef.current.set(post.id, mutationVersion);
+
+    setPosts((previousPosts) =>
+      previousPosts.map((item) =>
+        item.id === post.id ? { ...item, hasEaten, ateCount: nextCount } : item
+      )
+    );
+
+    try {
+      const ateCount = await persistFoodAteLike(post.id, user.id, hasEaten);
+      setPosts((previousPosts) =>
+        previousPosts.map((item) =>
+          item.id === post.id ? { ...item, hasEaten, ateCount } : item
+        )
+      );
+    } catch (error) {
+      setPosts((previousPosts) =>
+        previousPosts.map((item) =>
+          item.id === post.id
+            ? { ...item, hasEaten: !hasEaten, ateCount: previousCount }
+            : item
+        )
+      );
+      setToast(
+        error instanceof Error
+          ? `Não foi possível registrar que já comeu: ${error.message}`
+          : 'Não foi possível registrar que já comeu este alimento.'
+      );
+    }
   };
 
   const handleToggleCommentLike = async (comment: FoodComment) => {
@@ -427,18 +729,35 @@ export default function App() {
     await persistCommentDecisor(comment.id, newCount, marked, user, authorName);
   };
 
-  const handleSubmitComment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const text = commentDraft.trim();
-    if (!text) return;
-
+  const submitComment = async (
+    post: FoodPost,
+    category: CommentCategory,
+    rawText: string
+  ): Promise<boolean> => {
+    const text = rawText.trim();
+    if (!text) return false;
     const authorName = (user?.user_metadata?.display_name as string) || 'Você';
-    const remoteId = await insertRemoteComment(activePost.id, authorName, selectedCategory, text, user);
+    const remoteId = await insertRemoteComment(post.id, authorName, category, text, user);
+
+    let aiResult: AiCrossAnalysis | null = null;
+    const creditResult = await consumeAiAction();
+    if (creditResult === 'ok') {
+      try {
+        aiResult = await crossAnalyzeCommentWeb(post.name, post.ingredients, text);
+        setAiBanner(aiResult);
+      } catch (err) {
+        setToast(
+          err instanceof Error ? `Comentário salvo, mas a análise falhou: ${err.message}` : 'Comentário salvo, mas a análise falhou.'
+        );
+      }
+    } else if (creditResult === 'insufficient') {
+      setToast('Comentário salvo gratuitamente; a análise com IA não foi executada por falta de créditos.');
+    }
 
     const newComment: FoodComment = {
       id: remoteId || `c_${Date.now()}`,
-      foodId: activePost.id,
-      category: selectedCategory,
+      foodId: post.id,
+      category,
       authorName,
       authorHandle: authorName.toLowerCase().replace(/\s+/g, '.'),
       authorInitials: authorName.slice(0, 2).toUpperCase(),
@@ -451,19 +770,27 @@ export default function App() {
       isMarkedDecisor: false,
       isCurrentUser: true,
       decisorAvatars: [],
-      replies: []
+      replies: [],
+      aiScientificNote: aiResult?.scientificExplanation,
+      aiAccuracyPercent: aiResult?.accuracyPercent
     };
 
     setPosts((prev) =>
       prev.map((p) =>
-        p.id === activePost.id
+        p.id === post.id
           ? { ...p, totalCommentsCount: p.totalCommentsCount + 1, comments: [newComment, ...p.comments] }
           : p
       )
     );
+    return true;
+  };
+
+  const handleSubmitComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const submitted = await submitComment(activePost, selectedCategory, commentDraft);
+    if (!submitted) return;
     setCommentDraft('');
     setComposerState({ open: false, alreadyAte: false });
-    setToast('Comentário publicado! Toque em ✦ no comentário para analisar com IA.');
   };
 
   const handleSubmitReply = async (e: React.FormEvent) => {
@@ -503,67 +830,314 @@ export default function App() {
     setToast('Resposta enviada!');
   };
 
-  const handleDecide = async (decision: DecisionType) => {
+  const handleDecide = async (post: FoodPost, decision: DecisionType) => {
+    const previousEntry = personalLists.find((item) => item.foodId === post.id);
+    const previousDecision = previousEntry?.decision;
     const entry: PersonalListItem = {
-      foodId: activePost.id,
-      foodName: activePost.name,
+      foodId: post.id,
+      foodName: post.name,
       decision,
-      imageUrl: activePost.imageUrl,
-      nutritionTags: activePost.nutritionTags,
+      imageUrl: post.imageUrl,
+      nutritionTags: post.nutritionTags,
       decidedAtLabel: 'Hoje'
     };
-    const updated = [entry, ...personalLists.filter((x) => x.foodId !== activePost.id)];
+    const updated = [entry, ...personalLists.filter((x) => x.foodId !== post.id)];
     setPersonalLists(updated);
     localStorage.setItem('ea_lists', JSON.stringify(updated));
-    await persistDecision(activePost, decision, user);
-    setToast(decision === 'good' ? 'Adicionado à Lista Verde!' : 'Adicionado à Lista Vermelha!');
+    if (previousDecision !== decision) {
+      foodDecisionMutationVersionsRef.current.set(
+        post.id,
+        (foodDecisionMutationVersionsRef.current.get(post.id) ?? 0) + 1
+      );
+      setPosts((previousPosts) =>
+        previousPosts.map((item) => {
+          if (item.id !== post.id) return item;
+          return {
+            ...item,
+            goodDecisionCount: Math.max(
+              0,
+              (item.goodDecisionCount ?? 0) + (decision === 'good' ? 1 : previousDecision === 'good' ? -1 : 0)
+            ),
+            badDecisionCount: Math.max(
+              0,
+              (item.badDecisionCount ?? 0) + (decision === 'bad' ? 1 : previousDecision === 'bad' ? -1 : 0)
+            )
+          };
+        })
+      );
+    }
+
+    try {
+      await persistDecision(post, decision, user);
+      setToast(decision === 'good' ? 'Adicionado à Lista Verde!' : 'Adicionado à Lista Vermelha!');
+    } catch (error) {
+      if (previousDecision !== decision) {
+        foodDecisionMutationVersionsRef.current.set(
+          post.id,
+          (foodDecisionMutationVersionsRef.current.get(post.id) ?? 0) + 1
+        );
+        setPosts((previousPosts) =>
+          previousPosts.map((item) => {
+            if (item.id !== post.id) return item;
+            return {
+              ...item,
+              goodDecisionCount: Math.max(
+                0,
+                (item.goodDecisionCount ?? 0) + (decision === 'good' ? -1 : previousDecision === 'good' ? 1 : 0)
+              ),
+              badDecisionCount: Math.max(
+                0,
+                (item.badDecisionCount ?? 0) + (decision === 'bad' ? -1 : previousDecision === 'bad' ? 1 : 0)
+              )
+            };
+          })
+        );
+      }
+      setPersonalLists((items) => {
+        const reverted = previousEntry
+          ? [previousEntry, ...items.filter((item) => item.foodId !== post.id)]
+          : items.filter((item) => item.foodId !== post.id);
+        localStorage.setItem('ea_lists', JSON.stringify(reverted));
+        return reverted;
+      });
+      const message =
+        error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
+          ? error.message
+          : 'Não foi possível salvar sua decisão.';
+      setToast(
+        `Não foi possível salvar sua decisão: ${message}`
+      );
+    }
+  };
+
+  const loadSimilarCommunityPhotos = async (post: FoodPost, retry = false) => {
+    if (
+      !post.isCommunityPost ||
+      (!retry && (post.similarityStatus === 'loading' || post.similarityStatus === 'loaded')) ||
+      similarityRequestsRef.current.has(post.id)
+    ) {
+      return;
+    }
+
+    similarityRequestsRef.current.add(post.id);
+    setPosts((prev) =>
+      prev.map((item) =>
+        item.id === post.id
+          ? { ...item, similarityStatus: 'loading', similarityError: undefined }
+          : item
+      )
+    );
+
+    try {
+      const candidates = await fetchRemoteFoodPosts(50);
+      const rankedMatches = await findSimilarCommunityFoodPostsWeb(post, candidates);
+      const matchedPosts = await Promise.all(
+        rankedMatches.map(async ({ post: match }) => {
+          const comments = await fetchCommentsForFood(match.id);
+          return { ...match, comments: comments.length ? comments : match.comments };
+        })
+      );
+      const communityPhotos: SimilarPhoto[] = rankedMatches.map(({ post: match }) => ({
+        id: `community_match_${match.id}`,
+        postId: match.id,
+        label: `${match.name} · ${match.authorName}`,
+        imageUrl: match.imageUrl,
+        isSelected: false
+      }));
+
+      setPosts((prev) => {
+        const next = [...prev];
+        for (const match of matchedPosts) {
+          const existingIndex = next.findIndex((item) => item.id === match.id);
+          if (existingIndex === -1) {
+            next.push(match);
+          } else if (!next[existingIndex].isCommunityPost) {
+            next[existingIndex] = match;
+          } else {
+            next[existingIndex] = { ...next[existingIndex], ...match };
+          }
+        }
+
+        return next.map((item) => {
+          if (item.id !== post.id) return item;
+          const photos = new Map<string, SimilarPhoto>();
+          for (const photo of [...item.similarPhotos.filter((entry) => !entry.postId), ...communityPhotos]) {
+            if (!photos.has(photo.imageUrl)) photos.set(photo.imageUrl, photo);
+          }
+          return {
+            ...item,
+            similarityStatus: 'loaded',
+            similarityError: undefined,
+            similarPhotos: Array.from(photos.values())
+          };
+        });
+      });
+    } catch (error) {
+      setPosts((prev) =>
+        prev.map((item) =>
+          item.id === post.id
+            ? {
+                ...item,
+                similarityStatus: 'error',
+                similarityError:
+                  error instanceof Error ? error.message : 'Não foi possível buscar posts semelhantes.'
+              }
+            : item
+        )
+      );
+    } finally {
+      similarityRequestsRef.current.delete(post.id);
+    }
+  };
+
+  useEffect(() => {
+    if (activePost?.isCommunityPost) {
+      void loadSimilarCommunityPhotos(activePost);
+    }
+  }, [activePost?.id]);
+
+  const loadFoodDataForPost = (
+    post: FoodPost,
+    retry = false
+  ): Promise<ExternalFoodRecord[] | null> => {
+    const pendingRequest = foodDataRequestsRef.current.get(post.id);
+    if (pendingRequest) return pendingRequest;
+    if (!retry && post.foodDataStatus === 'loading') return Promise.resolve(null);
+    if (!retry && post.foodDataStatus === 'loaded') {
+      return Promise.resolve(post.foodDataMatches || []);
+    }
+
+    const request = (async (): Promise<ExternalFoodRecord[] | null> => {
+      setPosts((prev) =>
+        prev.map((item) =>
+          item.id === post.id
+            ? { ...item, foodDataStatus: 'loading', foodDataError: undefined }
+            : item
+        )
+      );
+
+      try {
+        const matches = await searchFoodDatabasesWeb(post.name);
+        const databasePhotos = matches
+          .filter((match): match is ExternalFoodRecord & { imageUrl: string } => Boolean(match.imageUrl))
+          .slice(0, 4)
+          .map((match) => ({
+            id: `food_data_${match.source}_${match.externalId}`,
+            label: `${match.name} · ${match.source}`,
+            imageUrl: match.imageUrl,
+            isSelected: false,
+            foodDataMatchKey: `${match.source}:${match.externalId}`
+          }));
+
+        setPosts((prev) =>
+          prev.map((item) =>
+            item.id === post.id
+              ? {
+                  ...item,
+                  foodDataMatches: matches,
+                  foodDataStatus: 'loaded',
+                  foodDataError: undefined,
+                  similarPhotos: [
+                    ...item.similarPhotos,
+                    ...databasePhotos.filter(
+                      (photo) => !item.similarPhotos.some((existing) => existing.imageUrl === photo.imageUrl)
+                    )
+                  ]
+                }
+              : item
+          )
+        );
+        return matches;
+      } catch (error) {
+        setPosts((prev) =>
+          prev.map((item) =>
+            item.id === post.id
+              ? {
+                  ...item,
+                  foodDataStatus: 'error',
+                  foodDataError:
+                    error instanceof Error ? error.message : 'Não foi possível consultar os alimentos.'
+                }
+              : item
+          )
+        );
+        return null;
+      } finally {
+        foodDataRequestsRef.current.delete(post.id);
+      }
+    })();
+
+    foodDataRequestsRef.current.set(post.id, request);
+    return request;
   };
 
   const handlePhotoFile = async (file: File) => {
+    if ((await consumeAiAction()) !== 'ok') return;
     setShutterFlash(true);
     setTimeout(() => setShutterFlash(false), 260);
     const localUrl = URL.createObjectURL(file);
-    const uploadedUrl = (await uploadFoodScanImage(file)) || localUrl;
 
-    // Upload/captura não gasta créditos de IA automaticamente: busca o alimento mais similar e exibe comentários reais.
-    const { matched, similarityPercent } = findMostSimilarPost([file.name, activePost.name], posts);
+    let vision: Awaited<ReturnType<typeof analyzeFoodImageWeb>>;
+    try {
+      vision = await analyzeFoodImageWeb(file);
+    } catch (err) {
+      URL.revokeObjectURL(localUrl);
+      setToast(err instanceof Error ? err.message : 'Não foi possível analisar a foto.');
+      return;
+    }
+
+    const uploadedUrl = (await uploadFoodScanImage(file)) || localUrl;
     const authorName = (user?.user_metadata?.display_name as string) || 'Você';
     const newPost: FoodPost = {
       id: `scan_${Date.now()}`,
-      name: matched.name,
-      description: `Foto enviada comparada a ${matched.name} (${similarityPercent}% similar).`,
+      name: vision.foodName,
+      description: vision.description,
       authorName,
       authorHandle: `@${authorName.toLowerCase().replace(/\s+/g, '.')}`,
+      authorId: user?.id,
+      authorAvatarUrl: user?.user_metadata?.avatar_url as string | undefined,
       postedTimeAgo: 'agora',
       imageUrl: uploadedUrl,
-      nutritionTags: matched.nutritionTags,
-      ingredients: matched.ingredients,
-      caloriesKcal: matched.caloriesKcal,
-      sodiumMg: matched.sodiumMg,
+      nutritionTags: vision.nutritionTags,
+      ingredients: vision.ingredients,
       likesCount: 1,
       isLiked: false,
-      totalCommentsCount: matched.comments.length,
-      similarityPercent,
-      matchedSimilarFoodName: matched.name,
+      totalCommentsCount: 1,
       similarPhotos: [
-        { id: `sim_${Date.now()}`, label: 'Sua foto', imageUrl: uploadedUrl, isSelected: true },
-        ...matched.similarPhotos.map((s) => ({ ...s, isSelected: false }))
+        { id: `sim_${Date.now()}`, label: vision.foodName, imageUrl: uploadedUrl, isSelected: true }
       ],
-      comments: matched.comments
+      comments: []
     };
 
-    await saveFoodScanPost(newPost, user);
+    let isCommunityPost = false;
+    if (uploadedUrl !== localUrl) {
+      try {
+        isCommunityPost = await saveFoodScanPost(newPost, user);
+      } catch (error) {
+        setToast(
+          error instanceof Error
+            ? `Foto analisada, mas não foi possível publicar na comunidade: ${error.message}`
+            : 'Foto analisada, mas não foi possível publicar na comunidade.'
+        );
+      }
+    }
+    newPost.isCommunityPost = isCommunityPost;
+
     setPosts((prev) => [newPost, ...prev]);
+    void loadFoodDataForPost(newPost);
     setActiveIndex(0);
     scrollToPost(0);
-    setToast(`${similarityPercent}% similar a ${matched.name} · ${matched.comments.length} comentários reais`);
+    if (isCommunityPost) {
+      void loadSimilarCommunityPhotos(newPost);
+      setToast(`Identificado: ${vision.foodName}. Buscando posts parecidos da comunidade.`);
+    } else if (!user) {
+      setToast('Foto analisada. Entre na sua conta para compartilhar e encontrar posts da comunidade.');
+    } else {
+      setToast(`Identificado por Cloudflare AI: ${vision.foodName}`);
+    }
   };
 
   const handleSelectExternal = (rec: ExternalFoodRecord) => {
-    const { matched, similarityPercent } = findMostSimilarPost(
-      [rec.name, rec.brand, ...rec.nutritionTags, ...rec.ingredients],
-      posts
-    );
     const newPost: FoodPost = {
       id: `ext_${rec.externalId}`,
       name: rec.name,
@@ -571,26 +1145,20 @@ export default function App() {
       authorName: rec.source,
       authorHandle: `@${rec.source.toLowerCase().replace(/\s+/g, '')}`,
       postedTimeAgo: 'agora',
-      imageUrl: rec.imageUrl || matched.imageUrl || '/images/bowl.jpg',
+      imageUrl: rec.imageUrl || '/images/bowl.jpg',
       nutritionTags: rec.nutritionTags.length ? rec.nutritionTags : [rec.source],
       ingredients: rec.ingredients.length ? rec.ingredients : ['Consulte o rótulo'],
       caloriesKcal: rec.caloriesPer100g,
       sodiumMg: rec.sodiumMgPer100g,
       likesCount: 12,
       isLiked: false,
-      totalCommentsCount: matched.comments.length,
-      similarityPercent,
-      matchedSimilarFoodName: matched.name,
+      totalCommentsCount: 4,
       similarPhotos: [
-        {
-          id: `ext_s_${rec.externalId}`,
-          label: rec.name,
-          imageUrl: rec.imageUrl || matched.imageUrl || '/images/bowl.jpg',
-          isSelected: true
-        },
-        ...matched.similarPhotos.slice(0, 2).map((s) => ({ ...s, isSelected: false }))
+        { id: `ext_s_${rec.externalId}`, label: rec.name, imageUrl: rec.imageUrl || '/images/bowl.jpg', isSelected: true }
       ],
-      comments: matched.comments
+      comments: [],
+      foodDataMatches: [rec],
+      foodDataStatus: 'loaded'
     };
     setPosts((prev) => [newPost, ...prev]);
     setActiveIndex(0);
@@ -601,29 +1169,60 @@ export default function App() {
   const timeNowHHmm = () =>
     new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
-  const requireAndConsumeAiCredits = async (): Promise<boolean> => {
-    const result = await consumeAiCreditsWeb(user, AI_ACTION_CREDIT_COST);
-    setCredits(result.remaining);
-    if (!result.ok || result.insufficient) {
-      setPixError(null);
-      setShowCreditsModal(true);
-      setToast('Seus créditos acabaram! Deposite via PIX para usar a IA.');
-      return false;
+  const askFoodChat = async (
+    targetFood: FoodPost,
+    question: string,
+    factsContext: string,
+    imageInput?: File | string | null
+  ): Promise<ChatMessage> => {
+    if ((await consumeAiAction()) !== 'ok') {
+      throw new Error('Análise não iniciada. Adicione créditos para continuar.');
     }
-    return true;
+    const response = await chatNutritionWeb(
+      question,
+      targetFood.name,
+      targetFood.ingredients,
+      imageInput,
+      factsContext
+    );
+    return {
+      id: `food_ai_${Date.now()}`,
+      isFromUser: false,
+      text: response.introText,
+      possibleCauses: response.possibleCauses,
+      accuracyPercent: response.accuracyPercent,
+      recommendations: response.recommendations,
+      timestampLabel: timeNowHHmm()
+    };
+  };
+
+  const buildChatFoodFactsContext = (targetFood: FoodPost): string => {
+    const match = targetFood.foodDataMatches?.[0];
+    if (!match) {
+      return [
+        `Alimento em foco: ${targetFood.name}.`,
+        `Ingredientes do post, ainda não confirmados pela API: ${targetFood.ingredients.join(', ') || 'não informados'}.`,
+        'Valores nutricionais verificados: não disponíveis. Não estime peso, porção, ingredientes ou nutrientes ausentes.'
+      ].join('\n');
+    }
+
+    return [
+      `Produto identificado: ${match.name}.`,
+      `Fonte do cadastro: ${match.source}.`,
+      `Peso ou porção na fonte: ${match.quantity || 'não informado'}.`,
+      `Por 100 g — energia: ${match.caloriesPer100g ?? 'não informada'} kcal; proteína: ${match.proteinGPer100g ?? 'não informada'} g; carboidratos: ${match.carbohydratesGPer100g ?? 'não informados'} g; gorduras: ${match.fatGPer100g ?? 'não informadas'} g; sódio: ${match.sodiumMgPer100g ?? 'não informado'} mg.`,
+      `Ingredientes no cadastro: ${match.ingredients.join(', ') || 'não informados'}.`,
+      `Alérgenos declarados: ${match.allergens?.join(', ') || 'não informados'}.`,
+      'Preserve os valores e a fonte; não estime valores ausentes nem faça diagnóstico.'
+    ].join('\n');
   };
 
   const sendChatMessage = async (
     text: string,
     imageInput?: File | string | null,
-    targetFood: FoodPost = activePost,
-    skipCreditCheck: boolean = false
-  ) => {
-    if (!skipCreditCheck) {
-      const allowed = await requireAndConsumeAiCredits();
-      if (!allowed) return;
-    }
-
+    targetFood: FoodPost | null = activePost
+  ): Promise<boolean> => {
+    if ((await consumeAiAction()) !== 'ok') return false;
     const promptText = text.trim() || 'Analise esta foto de alimento e seus possíveis riscos.';
     const previewUrl =
       imageInput instanceof File ? URL.createObjectURL(imageInput) : imageInput || undefined;
@@ -639,9 +1238,10 @@ export default function App() {
     try {
       const res = await chatNutritionWeb(
         promptText,
-        targetFood.name,
-        targetFood.ingredients,
-        imageInput
+        targetFood?.name || 'não especificado',
+        targetFood?.ingredients || [],
+        imageInput ?? targetFood?.imageUrl,
+        targetFood ? buildChatFoodFactsContext(targetFood) : ''
       );
       setChatMessages((prev) => [
         ...prev,
@@ -668,72 +1268,24 @@ export default function App() {
     } finally {
       setIsChatThinking(false);
     }
+    return true;
   };
 
-  const handleAnalyzeCommentInChat = async (comment: FoodComment) => {
-    const allowed = await requireAndConsumeAiCredits();
-    if (!allowed) return;
+  const handleAnalyzeCommentInChat = (comment: FoodComment) => {
     setShowCommentsModal(false);
-    setShowChatAiModal(true);
+    openFoodChatModal(activePost, false);
     sendChatMessage(
-      `Analise este comentário de ${comment.authorName} sobre ${activePost.name}: "${comment.text}"`,
-      null,
-      activePost,
-      true
+      `Analise este comentário de ${comment.authorName} sobre ${activePost.name}: "${comment.text}"`
     );
   };
 
-  const handleAnalyzePostImageInChat = async (post: FoodPost) => {
-    const allowed = await requireAndConsumeAiCredits();
-    if (!allowed) return;
-    setShowChatAiModal(true);
+  const handleAnalyzePostImageInChat = (post: FoodPost) => {
+    openFoodChatModal(post, false);
     sendChatMessage(
-      `Analise a imagem principal de ${post.name} (${post.nutritionTags.join(', ')}): ingredientes críticos, riscos e recomendações.`,
+      `Descreva objetivamente o que aparece na imagem de ${post.name} (aparência, camadas, preparo e ingredientes visíveis). Separe observações visuais de ingredientes que não podem ser confirmados e explique os pontos de atenção sem inventar calorias, peso ou composição.`,
       post.imageUrl,
-      post,
-      true
+      post
     );
-  };
-
-  const handleGeneratePix = async (packageId: string) => {
-    setIsGeneratingPix(true);
-    setPixError(null);
-    try {
-      const created = await createPixPaymentWeb(packageId);
-      setPixPayment(created);
-      if (user) fetchTransactionsWeb(user.id).then(setCreditTransactions);
-      setToast('PIX gerado! Escaneie o QR Code ou copie o código.');
-    } catch (err) {
-      setPixError(err instanceof Error ? err.message : 'Erro ao gerar PIX.');
-    } finally {
-      setIsGeneratingPix(false);
-    }
-  };
-
-  const handleCheckPixStatus = async (transactionId: string) => {
-    setIsCheckingPix(true);
-    try {
-      const res = await checkPixStatusWeb(transactionId);
-      if (res.status === 'approved') {
-        setPixPayment((curr) => (curr ? { ...curr, status: 'approved' } : curr));
-        if (typeof res.credits === 'number') {
-          setCredits(res.credits);
-          localStorage.setItem('ea_credits', String(res.credits));
-        } else if (user) {
-          const refreshed = await fetchProfileCredits(user.id);
-          if (typeof refreshed === 'number') {
-            setCredits(refreshed);
-            localStorage.setItem('ea_credits', String(refreshed));
-          }
-        }
-        if (user) fetchTransactionsWeb(user.id).then(setCreditTransactions);
-        setToast('Pagamento aprovado! Créditos adicionados.');
-      } else {
-        setToast(`Status atual: ${res.status}`);
-      }
-    } finally {
-      setIsCheckingPix(false);
-    }
   };
 
   return (
@@ -749,25 +1301,12 @@ export default function App() {
             <ArrowLeft className="h-5 w-5 text-gray-900" />
           </button>
 
-          <h1 className="font-display text-base font-bold text-gray-900 sm:text-lg">Escanear Alimento</h1>
+          <h1 className="font-display text-lg font-bold text-gray-900">Escanear Alimento</h1>
 
           <div className="flex items-center gap-1">
             <button
-              onClick={() => {
-                setPixError(null);
-                setShowCreditsModal(true);
-              }}
-              className="flex items-center gap-1 rounded-full border border-green-200 bg-green-50 px-2.5 py-1 text-xs font-extrabold text-[#1F8A4C] hover:bg-green-100"
-              aria-label="Depositar créditos via PIX"
-              title="Saldo de créditos IA · Toque para depositar via PIX"
-            >
-              <Wallet className="h-3.5 w-3.5" />
-              <span>{credits}</span>
-              <Plus className="h-3 w-3" />
-            </button>
-            <button
               onClick={() => setShowScannerModal(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-gray-100"
+              className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-gray-100"
               aria-label="Escanear foto"
             >
               <Camera className="h-5 w-5 text-gray-900" />
@@ -775,7 +1314,7 @@ export default function App() {
             <div className="relative">
               <button
                 onClick={() => setMenuOpen(!menuOpen)}
-                className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-gray-100"
+                className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-gray-100"
                 aria-label="Menu"
               >
                 <MoreHorizontal className="h-5 w-5 text-gray-900" />
@@ -783,16 +1322,6 @@ export default function App() {
 
               {menuOpen && (
                 <div className="absolute right-0 mt-1 w-60 rounded-2xl border border-gray-200 bg-white py-1.5 shadow-xl z-40">
-                  <button
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setPixError(null);
-                      setShowCreditsModal(true);
-                    }}
-                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs font-bold text-[#1F8A4C] hover:bg-green-50"
-                  >
-                    <Wallet className="h-4 w-4" /> Depositar Créditos (PIX)
-                  </button>
                   <button
                     onClick={() => {
                       setMenuOpen(false);
@@ -805,11 +1334,21 @@ export default function App() {
                   <button
                     onClick={() => {
                       setMenuOpen(false);
-                      setShowChatAiModal(true);
+                      openGeneralChatModal();
                     }}
                     className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs font-semibold hover:bg-gray-50"
                   >
                     <Sparkles className="h-4 w-4 text-green-700" /> Chat com IA
+                  </button>
+                  <button
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setPaymentError(null);
+                      setShowCreditsModal(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs font-semibold hover:bg-gray-50"
+                  >
+                    <Wallet className="h-4 w-4 text-green-700" /> Créditos · {credits}
                   </button>
                   <button
                     onClick={() => {
@@ -889,12 +1428,18 @@ export default function App() {
               post={post}
               postIndex={idx}
               totalPosts={posts.length}
+              isActivePost={idx === activeIndex}
               selectedCategory={selectedCategory}
               onSelectCategory={setSelectedCategory}
               onTogglePostLike={handleTogglePostLike}
+              onToggleFoodAte={handleToggleFoodAte}
               onToggleDecisor={handleToggleDecisor}
               onOpenCommentsModal={() => setShowCommentsModal(true)}
+              onLoadFoodData={(foodPost, retry) => void loadFoodDataForPost(foodPost, retry)}
+              onOpenFoodChat={openFoodChatModal}
               onOpenCommentComposer={(alreadyAte) => setComposerState({ open: true, alreadyAte })}
+              onSubmitInlineComment={submitComment}
+              onAskFoodChat={askFoodChat}
               onOpenReply={(c) => setReplyTarget(c)}
               onShareComment={(c) => {
                 navigator.clipboard?.writeText(`${post.name} — ${c.authorName}: "${c.text}"`);
@@ -902,7 +1447,22 @@ export default function App() {
               }}
               onAnalyzeComment={handleAnalyzeCommentInChat}
               onAnalyzePostImage={handleAnalyzePostImageInChat}
-              onSelectSimilarPhoto={(sp: SimilarPhoto) => {
+              onGenerateFoodReport={openFoodReportModal}
+              onSelectSimilarPhoto={(sp: SimilarPhoto, openChat) => {
+                if (sp.postId) {
+                  const matchIndex = posts.findIndex((p) => p.id === sp.postId);
+                  if (matchIndex >= 0) {
+                    if (openChat) {
+                      chatNavigationRequestCounter.current += 1;
+                      setChatNavigationRequest({
+                        postId: sp.postId,
+                        requestId: chatNavigationRequestCounter.current
+                      });
+                    }
+                    scrollToPost(matchIndex);
+                  }
+                  return;
+                }
                 setPosts((prev) =>
                   prev.map((p) =>
                     p.id === post.id
@@ -915,14 +1475,17 @@ export default function App() {
                   )
                 );
               }}
+              onRetrySimilarPhotos={(foodPost) => void loadSimilarCommunityPhotos(foodPost, true)}
+              chatNavigationRequest={chatNavigationRequest}
               onOpenScanner={() => setShowScannerModal(true)}
               onDecide={handleDecide}
-              currentDecision={personalLists.find((l) => l.foodId === post.id)?.decision}
+              currentDecision={personalLists.find((item) => item.foodId === post.id)?.decision}
               elapsedSeconds={idx === activeIndex ? elapsedSeconds : 0}
               rewardEarned={idx === activeIndex && rewardEarned}
               questionText={currentQuestion.question}
               questionAnswer={answers[currentQuestion.key]}
               onOpenQuestion={() => setShowQuestionDialog(true)}
+              onPreviousPost={() => scrollToPost((idx - 1 + posts.length) % posts.length)}
               onNextPost={() => scrollToPost((idx + 1) % posts.length)}
             />
           ))}
@@ -953,7 +1516,7 @@ export default function App() {
             <span>Câmera</span>
           </button>
           <button
-            onClick={() => setShowChatAiModal(true)}
+            onClick={openGeneralChatModal}
             className="flex flex-col items-center gap-0.5 text-[11px] font-bold text-green-700 hover:text-green-900"
           >
             <MessageCircle className="h-5 w-5" />
@@ -1009,18 +1572,23 @@ export default function App() {
         <ChatAiModal
           messages={chatMessages}
           isThinking={isChatThinking}
-          credits={credits}
-          onOpenCredits={() => {
-            setShowChatAiModal(false);
-            setShowCreditsModal(true);
-          }}
-          onSendMessage={(text, file) => sendChatMessage(text, file)}
+          foodPost={chatFoodPost}
+          onAskFoodChat={askFoodChat}
+          onLoadFoodData={loadFoodDataForPost}
+          onRemoveFoodContext={() => setChatFoodPostId(null)}
+          autoResearchOnOpen={autoResearchOnChatOpen}
+          autoDownloadReportRequestId={autoDownloadReportRequestId}
+          onSendMessage={(text, file, foodPost) => sendChatMessage(text, file, foodPost)}
           onNavigateTab={(tab) => {
             if (tab === 'explore') setShowDbModal(true);
             if (tab === 'meals') setShowListsModal(true);
             if (tab === 'profile') setShowAuthModal(true);
           }}
-          onClose={() => setShowChatAiModal(false)}
+          onClose={() => {
+            setShowChatAiModal(false);
+            setChatFoodPostId(null);
+            setAutoDownloadReportRequestId(0);
+          }}
         />
       )}
 
@@ -1028,8 +1596,7 @@ export default function App() {
         <AuthModal
           user={user}
           points={points}
-          credits={credits}
-          onOpenCredits={() => setShowCreditsModal(true)}
+          onUserUpdated={handleUserUpdated}
           onClose={() => setShowAuthModal(false)}
           onStatus={setToast}
         />
@@ -1040,19 +1607,21 @@ export default function App() {
           credits={credits}
           user={user}
           packages={creditPackages}
-          transactions={creditTransactions}
+          transactions={transactions}
           pixPayment={pixPayment}
           isGeneratingPix={isGeneratingPix}
-          isCheckingStatus={isCheckingPix}
-          errorMessage={pixError}
+          isCheckingStatus={isCheckingPixStatus}
+          errorMessage={paymentError}
           onGeneratePix={handleGeneratePix}
-          onCheckStatus={handleCheckPixStatus}
+          onCheckStatus={(transactionId) => void handleCheckPixStatus(transactionId)}
           onClearPixPayment={() => {
             setPixPayment(null);
-            setPixError(null);
+            setPaymentError(null);
           }}
-          onOpenAuth={() => setShowAuthModal(true)}
-          onCopySuccess={() => setToast('Código PIX copiado!')}
+          onOpenAuth={() => {
+            setShowCreditsModal(false);
+            setShowAuthModal(true);
+          }}
           onClose={() => setShowCreditsModal(false)}
         />
       )}
@@ -1063,7 +1632,7 @@ export default function App() {
           onOpenHistory={() => setShowListsModal(true)}
           onOpenProfile={() => setShowAuthModal(true)}
           onOpenFoodDb={() => setShowDbModal(true)}
-          onOpenChatAi={() => setShowChatAiModal(true)}
+          onOpenChatAi={openGeneralChatModal}
           onClose={() => setShowScannerModal(false)}
         />
       )}
@@ -1087,7 +1656,7 @@ export default function App() {
               {composerState.alreadyAte ? 'Já comi este alimento' : 'Deixe seu comentário'}
             </h3>
             <p className="mt-1 text-xs text-gray-500">
-              Seu comentário sobre {activePost.name} é salvo sem gastar créditos. Se quiser análise com IA depois, toque em ✦ no comentário (5 créditos).
+              Enviar o comentário é gratuito. A análise da IA usa {AI_ACTION_CREDIT_COST} créditos.
             </p>
             <textarea
               rows={3}
@@ -1109,7 +1678,7 @@ export default function App() {
                 type="submit"
                 className="rounded-xl bg-green-700 px-4 py-2 text-xs font-bold text-white hover:bg-green-800"
               >
-                Publicar comentário
+                Enviar e analisar · {AI_ACTION_CREDIT_COST} créditos
               </button>
             </div>
           </form>

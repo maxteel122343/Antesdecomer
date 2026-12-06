@@ -11,12 +11,7 @@
 }
 
 .tiktok-snap-container {
-  scroll-snap-type: y proximity;
-  scroll-behavior: smooth;
   overflow-y: auto;
-  overscroll-behavior-y: contain;
-  touch-action: pan-y;
-  -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
 
@@ -24,6 +19,17 @@
   display: none;
 }
 
-.tiktok-snap-item {
-  scroll-snap-align: start;
+.sticky-vote-buttons {
+  position: fixed;
+  left: 50%;
+  bottom: calc(56px + env(safe-area-inset-bottom));
+  width: min(100%, 440px);
+  transform: translateX(-50%);
+  z-index: 30;
+}
+
+@media (min-width: 640px) {
+  .sticky-vote-buttons {
+    bottom: calc(4vh + 56px);
+  }
 }

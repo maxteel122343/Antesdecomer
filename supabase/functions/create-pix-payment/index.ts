@@ -1,162 +1,186 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { corsHeaders, jsonResponse } from '../_shared/mercadopago.ts';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
-
-Deno.serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
-  }
+Deno.serve(async (req: Request) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
+  if (req.method !== 'POST') return jsonResponse({ error: 'Método não permitido.' }, 405);
 
   try {
-    const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-    const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
-    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-    const mpAccessToken = Deno.env.get('MERCADOPAGO_ACCESS_TOKEN');
-    const appBaseUrl = Deno.env.get('APP_BASE_URL') || supabaseUrl;
-
-    if (!mpAccessToken) {
-      return new Response(
-        JSON.stringify({ error: 'MERCADOPAGO_ACCESS_TOKEN não configurado nos Secrets do Supabase.' }),
-        { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
+    const supabaseUrl = Deno.env.get('SUPABASE_URL');
+    const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY');
+    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+    const accessToken = Deno.env.get('MERCADOPAGO_ACCESS_TOKEN');
+    if (!supabaseUrl || !supabaseAnonKey || !serviceRoleKey || !accessToken) {
+      console.error('Configuração obrigatória ausente na Edge Function create-pix-payment.');
+      return jsonResponse({ error: 'O serviço de pagamentos está temporariamente indisponível.' }, 500);
     }
 
-    const authHeader = req.headers.get('Authorization');
-    if (!authHeader) {
-      return new Response(JSON.stringify({ error: 'Token de autenticação ausente.' }), {
-        status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+    const authorization = req.headers.get('Authorization');
+    if (!authorization?.startsWith('Bearer ')) {
+      return jsonResponse({ error: 'Entre na sua conta para gerar um PIX.' }, 401);
     }
 
     const userClient = createClient(supabaseUrl, supabaseAnonKey, {
-      global: { headers: { Authorization: authHeader } },
+      auth: { autoRefreshToken: false, persistSession: false },
+      global: { headers: { Authorization: authorization } }
     });
-    const {
-      data: { user },
-      error: authErr,
-    } = await userClient.auth.getUser();
-
-    if (authErr || !user) {
-      return new Response(JSON.stringify({ error: 'Sessão inválida. Faça login novamente.' }), {
-        status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+    const { data: userData, error: authError } = await userClient.auth.getUser();
+    if (authError || !userData.user) {
+      return jsonResponse({ error: 'Sessão inválida. Entre novamente.' }, 401);
+    }
+    if (!userData.user.email) {
+      return jsonResponse({ error: 'Adicione um e-mail à sua conta antes de gerar o PIX.' }, 400);
     }
 
-    const body = await req.json();
-    const packageId = String(body?.package_id || '').trim();
-    if (!packageId) {
-      return new Response(JSON.stringify({ error: 'package_id é obrigatório.' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+    let body: { package_id?: unknown } | null;
+    try {
+      body = await req.json();
+    } catch {
+      return jsonResponse({ error: 'Corpo da solicitação inválido.' }, 400);
+    }
+    if (!body || typeof body !== 'object') {
+      return jsonResponse({ error: 'Corpo da solicitação inválido.' }, 400);
+    }
+    const packageId = typeof body.package_id === 'string' ? body.package_id.trim() : '';
+    if (!packageId || packageId.length > 64) {
+      return jsonResponse({ error: 'package_id inválido.' }, 400);
     }
 
-    const adminClient = createClient(supabaseUrl, serviceRoleKey);
-    const { data: pkg, error: pkgErr } = await adminClient
+    const adminClient = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { autoRefreshToken: false, persistSession: false }
+    });
+    const { data: creditPackage, error: packageError } = await adminClient
       .from('credit_packages')
-      .select('*')
+      .select('id, name, price, credits_amount')
       .eq('id', packageId)
       .eq('active', true)
-      .single();
-
-    if (pkgErr || !pkg) {
-      return new Response(JSON.stringify({ error: 'Pacote de créditos não encontrado.' }), {
-        status: 404,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+      .maybeSingle();
+    if (packageError) {
+      console.error('Falha ao consultar pacote de créditos:', packageError.message);
+      return jsonResponse({ error: 'Não foi possível validar o pacote de créditos.' }, 500);
     }
+    if (!creditPackage) return jsonResponse({ error: 'Pacote de créditos não encontrado.' }, 404);
 
     const idempotencyKey = crypto.randomUUID();
+    const externalReference = `${userData.user.id}:${creditPackage.id}:${idempotencyKey}`;
     const notificationUrl = `${supabaseUrl}/functions/v1/mercadopago-webhook`;
-
-    const mpPayload = {
-      transaction_amount: Number(pkg.price),
-      description: `Escanear Alimento - ${pkg.name} (${pkg.credits_amount} créditos IA)`,
-      payment_method_id: 'pix',
-      notification_url: notificationUrl,
-      external_reference: `${user.id}:${pkg.id}:${idempotencyKey}`,
-      payer: {
-        email: user.email || 'usuario@escanearalimento.app',
-        first_name: String(user.user_metadata?.display_name || 'Usuario').slice(0, 40),
-      },
-      metadata: {
-        user_id: user.id,
-        package_id: pkg.id,
-        credits_amount: pkg.credits_amount,
-        app_base_url: appBaseUrl,
-      },
-    };
-
-    const mpResp = await fetch('https://api.mercadopago.com/v1/payments', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${mpAccessToken}`,
-        'Content-Type': 'application/json',
-        'X-Idempotency-Key': idempotencyKey,
-      },
-      body: JSON.stringify(mpPayload),
-    });
-
-    const mpData = await mpResp.json();
-    if (!mpResp.ok) {
-      return new Response(
-        JSON.stringify({ error: mpData?.message || 'Erro ao criar pagamento PIX no Mercado Pago.', details: mpData }),
-        { status: 502, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
-    }
-
-    const txData = mpData?.point_of_interaction?.transaction_data || {};
-    const paymentId = String(mpData.id);
-    const qrCode = String(txData.qr_code || '');
-    const qrCodeBase64 = String(txData.qr_code_base64 || '');
-    const ticketUrl = String(txData.ticket_url || '');
-
-    const { data: insertedTx, error: txErr } = await adminClient
+    const { data: transaction, error: createTransactionError } = await adminClient
       .from('transactions')
       .insert({
-        user_id: user.id,
-        package_id: pkg.id,
-        mercadopago_payment_id: paymentId,
+        user_id: userData.user.id,
+        package_id: creditPackage.id,
+        external_reference: externalReference,
         status: 'pending',
-        amount: Number(pkg.price),
-        credits: Number(pkg.credits_amount),
-        pix_qr_code: qrCode,
-        pix_qr_code_base64: qrCodeBase64,
-        pix_ticket_url: ticketUrl,
+        amount: Number(creditPackage.price),
+        currency_id: 'BRL',
+        credits: Number(creditPackage.credits_amount)
       })
-      .select('*')
+      .select('id')
       .single();
-
-    if (txErr) {
-      return new Response(JSON.stringify({ error: 'Falha ao registrar transação no banco.' }), {
-        status: 500,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+    if (createTransactionError || !transaction) {
+      console.error('Falha ao criar registro inicial do PIX:', createTransactionError?.message || 'sem resposta');
+      return jsonResponse({ error: 'Não foi possível iniciar a transação PIX.' }, 500);
     }
 
-    return new Response(
-      JSON.stringify({
-        transaction_id: insertedTx.id,
+    const paymentPayload = {
+      transaction_amount: Number(creditPackage.price),
+      description: `Escanear Alimento - ${creditPackage.name} (${creditPackage.credits_amount} créditos)`,
+      payment_method_id: 'pix',
+      notification_url: notificationUrl,
+      external_reference: externalReference,
+      payer: {
+        email: userData.user.email,
+        first_name: String(userData.user.user_metadata?.display_name || 'Usuario').slice(0, 40)
+      },
+      metadata: {
+        user_id: userData.user.id,
+        package_id: creditPackage.id,
+        credits_amount: Number(creditPackage.credits_amount)
+      }
+    };
+
+    const mpResponse = await fetch('https://api.mercadopago.com/v1/payments', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        'X-Idempotency-Key': idempotencyKey
+      },
+      body: JSON.stringify(paymentPayload)
+    });
+    const mpPayload = (await mpResponse.json()) as Record<string, unknown>;
+    if (!mpResponse.ok) {
+      console.error('Mercado Pago recusou a criação do PIX:', mpPayload.message || mpResponse.status);
+      const { error: rejectedUpdateError } = await adminClient
+        .from('transactions')
+        .update({ status: 'rejected', updated_at: new Date().toISOString() })
+        .eq('id', transaction.id)
+        .eq('status', 'pending');
+      if (rejectedUpdateError) {
+        console.error('Falha ao registrar recusa da criação do PIX:', rejectedUpdateError.message);
+      }
+      return jsonResponse({ error: 'O Mercado Pago não conseguiu gerar o PIX. Tente novamente.' }, 502);
+    }
+
+    const paymentId = String(mpPayload.id || '');
+    const interaction =
+      mpPayload.point_of_interaction && typeof mpPayload.point_of_interaction === 'object'
+        ? (mpPayload.point_of_interaction as Record<string, unknown>)
+        : {};
+    const transactionData =
+      interaction.transaction_data && typeof interaction.transaction_data === 'object'
+        ? (interaction.transaction_data as Record<string, unknown>)
+        : {};
+    const qrCode = typeof transactionData.qr_code === 'string' ? transactionData.qr_code : '';
+    const qrCodeBase64 =
+      typeof transactionData.qr_code_base64 === 'string' ? transactionData.qr_code_base64 : '';
+    const ticketUrl = typeof transactionData.ticket_url === 'string' ? transactionData.ticket_url : '';
+    if (!paymentId || !qrCode) {
+      console.error('Mercado Pago não retornou o identificador e o código PIX esperados.');
+      const { error: rejectedUpdateError } = await adminClient
+        .from('transactions')
+        .update({ status: 'rejected', updated_at: new Date().toISOString() })
+        .eq('id', transaction.id)
+        .eq('status', 'pending');
+      if (rejectedUpdateError) {
+        console.error('Falha ao registrar PIX sem os dados esperados:', rejectedUpdateError.message);
+      }
+      return jsonResponse({ error: 'O Mercado Pago não retornou os dados necessários para o PIX.' }, 502);
+    }
+
+    const expiresAt =
+      typeof mpPayload.date_of_expiration === 'string' ? mpPayload.date_of_expiration : null;
+    const { data: updatedTransaction, error: transactionError } = await adminClient
+      .from('transactions')
+      .update({
         mercadopago_payment_id: paymentId,
-        status: insertedTx.status,
-        amount: insertedTx.amount,
-        credits: insertedTx.credits,
-        qr_code: qrCode,
-        qr_code_base64: qrCodeBase64,
-        ticket_url: ticketUrl,
-      }),
-      { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    );
-  } catch (err) {
-    return new Response(
-      JSON.stringify({ error: err instanceof Error ? err.message : 'Erro interno ao gerar PIX.' }),
-      { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    );
+        pix_qr_code: qrCode,
+        pix_qr_code_base64: qrCodeBase64 || null,
+        pix_ticket_url: ticketUrl || null,
+        expires_at: expiresAt
+      })
+      .eq('id', transaction.id)
+      .select('id, status, amount, credits')
+      .single();
+    if (transactionError || !updatedTransaction) {
+      console.error('Falha ao registrar transação PIX:', transactionError?.message || 'sem resposta');
+      return jsonResponse({ error: 'O pagamento foi criado, mas não foi possível registrar a transação. Contate o suporte antes de pagar.' }, 500);
+    }
+
+    return jsonResponse({
+      transaction_id: updatedTransaction.id,
+      package_id: creditPackage.id,
+      mercadopago_payment_id: paymentId,
+      status: updatedTransaction.status,
+      amount: Number(updatedTransaction.amount),
+      credits: Number(updatedTransaction.credits),
+      qr_code: qrCode,
+      qr_code_base64: qrCodeBase64 || null,
+      ticket_url: ticketUrl || null,
+      expires_at: expiresAt
+    });
+  } catch (error) {
+    console.error('Erro inesperado ao gerar PIX:', error);
+    return jsonResponse({ error: 'Não foi possível gerar o PIX. Tente novamente.' }, 500);
   }
 });

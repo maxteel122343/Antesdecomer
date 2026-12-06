@@ -16,7 +16,7 @@ export const DEFAULT_CREDIT_PACKAGES: CreditPackage[] = [
   {
     id: 'pkg_5',
     name: 'Pacote Inicial',
-    description: '10 análises de alimentos com IA',
+    description: '10 análises com IA',
     price: 5,
     creditsAmount: 50,
     bonusLabel: null
@@ -24,7 +24,7 @@ export const DEFAULT_CREDIT_PACKAGES: CreditPackage[] = [
   {
     id: 'pkg_20',
     name: 'Pacote Popular',
-    description: '50 análises de alimentos com IA',
+    description: '50 análises com IA',
     price: 20,
     creditsAmount: 250,
     bonusLabel: '+25% créditos'
@@ -32,7 +32,7 @@ export const DEFAULT_CREDIT_PACKAGES: CreditPackage[] = [
   {
     id: 'pkg_50',
     name: 'Pacote Pro',
-    description: '150 análises de alimentos com IA',
+    description: '150 análises com IA',
     price: 50,
     creditsAmount: 750,
     bonusLabel: '+50% créditos'
@@ -73,8 +73,7 @@ export async function signUpWeb(email: string, password: string, displayName: st
     await supabase.from('profiles').upsert({
       id: data.user.id,
       display_name: displayName || email.split('@')[0],
-      points: 0,
-      credits: INITIAL_FREE_CREDITS
+      points: 0
     });
   }
   return data;
@@ -98,9 +97,71 @@ export async function uploadFoodScanImage(file: File): Promise<string | null> {
   return data.publicUrl;
 }
 
-export async function saveFoodScanPost(post: FoodPost, user: User | null) {
-  if (!supabase) return;
-  await supabase.from('food_scans').insert({
+export async function uploadProfileAvatar(file: File, user: User): Promise<User> {
+  if (!supabase) throw new Error('O armazenamento de perfil não está configurado.');
+  const extensions: Record<string, string> = {
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/gif': 'gif'
+  };
+  const extension = extensions[file.type];
+  if (!extension) throw new Error('Use uma imagem JPG, PNG, WEBP ou GIF.');
+  if (file.size > 5 * 1024 * 1024) throw new Error('A foto deve ter no máximo 5 MB.');
+
+  const filePath = `${user.id}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${extension}`;
+  const { error: uploadError } = await supabase.storage
+    .from('profile-avatars')
+    .upload(filePath, file, { contentType: file.type, cacheControl: '3600' });
+  if (uploadError) throw uploadError;
+
+  const { data: urlData } = supabase.storage.from('profile-avatars').getPublicUrl(filePath);
+  const avatarUrl = urlData.publicUrl;
+  const { data, error: authError } = await supabase.auth.updateUser({
+    data: { avatar_url: avatarUrl }
+  });
+  if (authError) throw authError;
+  if (!data.user) throw new Error('A foto foi enviada, mas o perfil não foi atualizado.');
+
+  const displayName =
+    (data.user.user_metadata?.display_name as string | undefined) ||
+    data.user.email?.split('@')[0] ||
+    'Usuário';
+  const { error: profileError } = await supabase
+    .from('profiles')
+    .update({ avatar_url: avatarUrl })
+    .eq('id', user.id);
+  if (profileError) throw profileError;
+
+  const { error: postsError } = await supabase
+    .from('food_scans')
+    .update({
+      author_avatar_url: avatarUrl,
+      author_name: displayName,
+      author_handle: `@${displayName.toLowerCase().replace(/\s+/g, '.')}`
+    })
+    .eq('user_id', user.id);
+  if (postsError) throw postsError;
+
+  return data.user;
+}
+
+export async function saveFoodScanPost(post: FoodPost, user: User | null): Promise<boolean> {
+  if (!supabase || !user) return false;
+
+  const { error: foodError } = await supabase.from('foods').insert({
+    id: post.id,
+    name: post.name,
+    description: post.description,
+    image_url: post.imageUrl,
+    ingredients: post.ingredients,
+    nutrition_tags: post.nutritionTags,
+    calories_kcal: post.caloriesKcal ?? null,
+    sodium_mg: post.sodiumMg ?? null
+  });
+  if (foodError && foodError.code !== '23505') throw foodError;
+
+  const { error } = await supabase.from('food_scans').insert({
     user_id: user?.id ?? null,
     food_id: post.id,
     detected_name: post.name,
@@ -110,21 +171,25 @@ export async function saveFoodScanPost(post: FoodPost, user: User | null) {
     ai_description: post.description,
     author_name: post.authorName,
     author_handle: post.authorHandle,
+    author_avatar_url: post.authorAvatarUrl ?? null,
     likes_count: post.likesCount,
     comments_count: post.totalCommentsCount,
     calories_kcal: post.caloriesKcal ?? null,
     sodium_mg: post.sodiumMg ?? null
   });
+  if (error) throw error;
+  return true;
 }
 
-export async function fetchRemoteFoodPosts(): Promise<FoodPost[]> {
+export async function fetchRemoteFoodPosts(limit = 15): Promise<FoodPost[]> {
   if (!supabase) return [];
   const { data, error } = await supabase
     .from('food_scans')
     .select('*')
     .order('created_at', { ascending: false })
-    .limit(15);
-  if (error || !data) return [];
+    .limit(limit);
+  if (error) throw error;
+  if (!data) return [];
 
   return data.map((row) => ({
     id: row.food_id || row.id,
@@ -132,6 +197,8 @@ export async function fetchRemoteFoodPosts(): Promise<FoodPost[]> {
     description: row.ai_description || 'Escaneado pela comunidade',
     authorName: row.author_name || 'Comunidade',
     authorHandle: row.author_handle || '@comunidade',
+    authorId: row.user_id ?? undefined,
+    authorAvatarUrl: row.author_avatar_url ?? undefined,
     postedTimeAgo: 'recente',
     imageUrl: row.image_url || '/images/burger.jpg',
     nutritionTags: row.nutrition_tags || [],
@@ -141,6 +208,8 @@ export async function fetchRemoteFoodPosts(): Promise<FoodPost[]> {
     likesCount: row.likes_count ?? 0,
     isLiked: false,
     totalCommentsCount: row.comments_count ?? 0,
+    isCommunityPost: true,
+    similarityStatus: 'idle',
     similarPhotos: [
       {
         id: `sim_${row.id}`,
@@ -160,7 +229,8 @@ export async function fetchCommentsForFood(foodId: string): Promise<FoodComment[
     .select('*')
     .eq('food_id', foodId)
     .order('decisor_count', { ascending: false });
-  if (error || !data) return [];
+  if (error) throw error;
+  if (!data) return [];
 
   const repliesByParent = new Map<string, typeof data>();
   data.filter((c) => c.parent_comment_id).forEach((r) => {
@@ -235,6 +305,85 @@ export async function persistPostLike(postId: string, newCount: number, liked: b
   }
 }
 
+export async function fetchFoodAteLikeStats(
+  foodIds: string[]
+): Promise<Record<string, { count: number; hasEaten: boolean }>> {
+  const uniqueFoodIds = [...new Set(foodIds)];
+  if (!supabase || uniqueFoodIds.length === 0) return {};
+
+  const { data, error } = await supabase.rpc('get_food_ate_like_stats', {
+    food_ids: uniqueFoodIds
+  });
+  if (error) throw error;
+
+  const stats: Record<string, { count: number; hasEaten: boolean }> = {};
+  for (const row of data ?? []) {
+    stats[row.food_id] = {
+      count: Number(row.ate_count),
+      hasEaten: row.has_eaten
+    };
+  }
+  return stats;
+}
+
+export async function fetchFoodDecisionStats(
+  foodIds: string[]
+): Promise<Record<string, { good: number; bad: number }>> {
+  const uniqueFoodIds = [...new Set(foodIds)];
+  if (!supabase || uniqueFoodIds.length === 0) return {};
+
+  const stats: Record<string, { good: number; bad: number }> = {};
+  const pageSize = 1000;
+  let offset = 0;
+  let pageLength = 0;
+
+  do {
+    const { data, error } = await supabase
+      .from('decisions')
+      .select('food_id, decision')
+      .in('food_id', uniqueFoodIds)
+      .range(offset, offset + pageSize - 1);
+    if (error) throw error;
+
+    pageLength = data?.length ?? 0;
+    for (const row of data ?? []) {
+      const foodId = row.food_id as string;
+      const decision = row.decision as DecisionType;
+      const foodStats = stats[foodId] ?? { good: 0, bad: 0 };
+      if (decision === 'good') foodStats.good += 1;
+      if (decision === 'bad') foodStats.bad += 1;
+      stats[foodId] = foodStats;
+    }
+
+    offset += pageSize;
+  } while (pageLength === pageSize);
+
+  return stats;
+}
+
+export async function persistFoodAteLike(
+  foodId: string,
+  userId: string,
+  hasEaten: boolean
+): Promise<number> {
+  if (!supabase) throw new Error('Supabase não está configurado.');
+
+  if (hasEaten) {
+    const { error } = await supabase.from('food_ate_likes').insert({ food_id: foodId, user_id: userId });
+    if (error && error.code !== '23505') throw error;
+  } else {
+    const { error } = await supabase
+      .from('food_ate_likes')
+      .delete()
+      .eq('food_id', foodId)
+      .eq('user_id', userId);
+    if (error) throw error;
+  }
+
+  const stats = await fetchFoodAteLikeStats([foodId]);
+  return stats[foodId]?.count ?? 0;
+}
+
 export async function persistCommentLike(commentId: string, newCount: number, liked: boolean, user: User | null) {
   if (!supabase) return;
   await supabase.from('comments').update({ likes_count: newCount }).eq('id', commentId);
@@ -269,7 +418,7 @@ export async function persistCommentDecisor(
 
 export async function persistDecision(post: FoodPost, decision: DecisionType, user: User | null) {
   if (!supabase || !user) return;
-  await supabase.from('decisions').upsert(
+  const { error } = await supabase.from('decisions').upsert(
     {
       user_id: user.id,
       food_id: post.id,
@@ -280,6 +429,7 @@ export async function persistDecision(post: FoodPost, decision: DecisionType, us
     },
     { onConflict: 'user_id,food_id' }
   );
+  if (error) throw error;
 }
 
 export async function persistPreference(key: string, value: string, user: User | null) {
@@ -290,59 +440,63 @@ export async function persistPreference(key: string, value: string, user: User |
   );
 }
 
-export async function fetchProfileCredits(userId: string): Promise<number | null> {
-  if (!supabase) return null;
+export async function fetchProfileCredits(userId: string): Promise<number> {
+  if (!supabase) throw new Error('Supabase não está configurado.');
   const { data, error } = await supabase
     .from('profiles')
     .select('credits')
     .eq('id', userId)
     .maybeSingle();
-  if (error || !data || typeof data.credits !== 'number') return null;
+  if (error) throw error;
+  if (!data || typeof data.credits !== 'number' || data.credits < 0) {
+    throw new Error('Saldo de créditos não encontrado para esta conta.');
+  }
   return data.credits;
 }
 
 export async function consumeAiCreditsWeb(
   user: User | null,
-  cost: number = AI_ACTION_CREDIT_COST
-): Promise<{ ok: boolean; remaining: number; insufficient?: boolean }> {
-  const localCurrent = Number(localStorage.getItem('ea_credits') ?? String(INITIAL_FREE_CREDITS));
-
-  if (!supabase || !user) {
-    if (localCurrent < cost) {
-      return { ok: false, remaining: localCurrent, insufficient: true };
-    }
-    const next = localCurrent - cost;
-    localStorage.setItem('ea_credits', String(next));
-    return { ok: true, remaining: next };
+  cost = AI_ACTION_CREDIT_COST
+): Promise<{ ok: boolean; remaining: number }> {
+  if (!Number.isInteger(cost) || cost !== AI_ACTION_CREDIT_COST) {
+    throw new Error('Custo de análise inválido.');
   }
 
+  if (!user) {
+    const stored = localStorage.getItem('ea_guest_credits');
+    const parsed = stored === null ? INITIAL_FREE_CREDITS : Number(stored);
+    const current = Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : INITIAL_FREE_CREDITS;
+    if (current < cost) return { ok: false, remaining: current };
+
+    const remaining = current - cost;
+    localStorage.setItem('ea_guest_credits', String(remaining));
+    return { ok: true, remaining };
+  }
+
+  if (!supabase) throw new Error('Supabase não está configurado.');
   const { data, error } = await supabase.rpc('consume_ai_credits', { p_cost: cost });
   if (error) {
-    const msg = error.message || '';
-    if (msg.includes('INSUFFICIENT_CREDITS')) {
-      return { ok: false, remaining: 0, insufficient: true };
+    if (error.message.includes('INSUFFICIENT_CREDITS')) {
+      return { ok: false, remaining: 0 };
     }
-    if (localCurrent < cost) {
-      return { ok: false, remaining: localCurrent, insufficient: true };
-    }
-    const next = localCurrent - cost;
-    localStorage.setItem('ea_credits', String(next));
-    return { ok: true, remaining: next };
+    throw error;
   }
-
-  const remaining = typeof data === 'number' ? data : Math.max(0, localCurrent - cost);
-  localStorage.setItem('ea_credits', String(remaining));
-  return { ok: true, remaining };
+  if (typeof data !== 'number' || data < 0) {
+    throw new Error('O servidor retornou um saldo de créditos inválido.');
+  }
+  return { ok: true, remaining: data };
 }
 
 export async function fetchCreditPackagesWeb(): Promise<CreditPackage[]> {
   if (!supabase) return DEFAULT_CREDIT_PACKAGES;
   const { data, error } = await supabase
     .from('credit_packages')
-    .select('*')
-    .eq('is_active', true)
+    .select('id, name, description, price, credits_amount, bonus_label')
+    .eq('active', true)
     .order('price', { ascending: true });
-  if (error || !data || data.length === 0) return DEFAULT_CREDIT_PACKAGES;
+  if (error) throw error;
+  if (!data?.length) throw new Error('Nenhum pacote de créditos está disponível.');
+
   return data.map((row) => ({
     id: String(row.id),
     name: String(row.name),
@@ -354,68 +508,70 @@ export async function fetchCreditPackagesWeb(): Promise<CreditPackage[]> {
 }
 
 export async function fetchTransactionsWeb(userId: string): Promise<PixTransaction[]> {
-  if (!supabase) return [];
+  if (!supabase) throw new Error('Supabase não está configurado.');
   const { data, error } = await supabase
     .from('transactions')
-    .select('*')
+    .select('id, package_id, status, amount, credits, created_at')
     .eq('user_id', userId)
     .order('created_at', { ascending: false })
     .limit(10);
-  if (error || !data) return [];
-  return data.map((row) => ({
+  if (error) throw error;
+
+  return (data || []).map((row) => ({
     id: String(row.id),
-    packageId: String(row.package_id || ''),
-    mercadopagoPaymentId: row.mercadopago_payment_id ?? null,
-    status: String(row.status || 'pending'),
-    amount: Number(row.amount ?? 0),
-    credits: Number(row.credits ?? 0),
-    qrCode: row.qr_code ?? null,
-    qrCodeBase64: row.qr_code_base64 ?? null,
-    expiresAt: row.expires_at ?? null,
-    createdAt: row.created_at ?? null
+    packageId: String(row.package_id),
+    status: String(row.status),
+    amount: Number(row.amount),
+    credits: Number(row.credits),
+    createdAt: row.created_at ? String(row.created_at) : null
   }));
 }
 
 export async function createPixPaymentWeb(packageId: string): Promise<PixPaymentState> {
-  if (!supabase) {
-    throw new Error('Configure VITE_SUPABASE_ANON_KEY para gerar pagamento PIX.');
-  }
-  const { data: sessionData } = await supabase.auth.getSession();
-  if (!sessionData.session) {
-    throw new Error('Faça login ou crie uma conta para depositar créditos via PIX.');
-  }
+  if (!supabase) throw new Error('Configure o Supabase para gerar pagamento PIX.');
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+  if (sessionError) throw sessionError;
+  if (!sessionData.session) throw new Error('Entre na sua conta para comprar créditos via PIX.');
+
   const { data, error } = await supabase.functions.invoke('create-pix-payment', {
     body: { package_id: packageId }
   });
-  if (error) {
-    throw new Error(error.message || 'Erro ao gerar PIX no Mercado Pago.');
-  }
+  if (error) throw new Error(`Não foi possível gerar o PIX: ${error.message}`);
   if (!data || data.error) {
-    throw new Error(data?.error || 'Resposta inválida ao gerar PIX.');
+    throw new Error(String(data?.error || 'Resposta inválida ao gerar o PIX.'));
   }
-  return {
-    transactionId: String(data.transaction_id),
+
+  const payment: PixPaymentState = {
+    transactionId: String(data.transaction_id || ''),
     packageId: String(data.package_id || packageId),
     amount: Number(data.amount),
     credits: Number(data.credits),
     status: String(data.status || 'pending'),
     qrCode: String(data.qr_code || ''),
     qrCodeBase64: data.qr_code_base64 ? String(data.qr_code_base64) : null,
+    ticketUrl: data.ticket_url ? String(data.ticket_url) : null,
     expiresAt: data.expires_at ? String(data.expires_at) : null
   };
+  if (!payment.transactionId || !payment.qrCode || !Number.isFinite(payment.amount)) {
+    throw new Error('O Mercado Pago não retornou os dados necessários para o PIX.');
+  }
+  return payment;
 }
 
 export async function checkPixStatusWeb(
   transactionId: string
-): Promise<{ status: string; credits?: number }> {
-  if (!supabase) return { status: 'pending' };
+): Promise<{ status: string; creditsBalance?: number }> {
+  if (!supabase) throw new Error('Supabase não está configurado.');
   const { data, error } = await supabase.functions.invoke('check-pix-status', {
     body: { transaction_id: transactionId }
   });
-  if (error || !data) return { status: 'pending' };
+  if (error) throw new Error(`Não foi possível consultar o PIX: ${error.message}`);
+  if (!data || typeof data.status !== 'string') {
+    throw new Error('Resposta inválida ao consultar o status do PIX.');
+  }
   return {
-    status: String(data.status || 'pending'),
-    credits: typeof data.credits === 'number' ? data.credits : undefined
+    status: data.status,
+    creditsBalance:
+      typeof data.credits_balance === 'number' ? data.credits_balance : undefined
   };
 }
-

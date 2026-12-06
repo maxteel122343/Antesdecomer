@@ -35,6 +35,8 @@ export interface SimilarPhoto {
   label: string;
   imageUrl: string;
   isSelected: boolean;
+  postId?: string;
+  foodDataMatchKey?: string;
 }
 
 export interface FoodPost {
@@ -43,6 +45,8 @@ export interface FoodPost {
   description: string;
   authorName: string;
   authorHandle: string;
+  authorId?: string;
+  authorAvatarUrl?: string;
   postedTimeAgo: string;
   imageUrl: string;
   nutritionTags: string[];
@@ -51,44 +55,20 @@ export interface FoodPost {
   sodiumMg?: number;
   likesCount: number;
   isLiked: boolean;
+  ateCount?: number;
+  hasEaten?: boolean;
+  goodDecisionCount?: number;
+  badDecisionCount?: number;
+  collapseImageInitially?: boolean;
   totalCommentsCount: number;
-  similarityPercent?: number;
-  matchedSimilarFoodName?: string;
   similarPhotos: SimilarPhoto[];
+  isCommunityPost?: boolean;
+  similarityStatus?: 'idle' | 'loading' | 'loaded' | 'error';
+  similarityError?: string;
   comments: FoodComment[];
-}
-
-export interface CreditPackage {
-  id: string;
-  name: string;
-  description: string;
-  price: number;
-  creditsAmount: number;
-  bonusLabel?: string | null;
-}
-
-export interface PixTransaction {
-  id: string;
-  packageId: string;
-  mercadopagoPaymentId?: number | string | null;
-  status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'in_process' | 'expired' | string;
-  amount: number;
-  credits: number;
-  qrCode?: string | null;
-  qrCodeBase64?: string | null;
-  expiresAt?: string | null;
-  createdAt?: string | null;
-}
-
-export interface PixPaymentState {
-  transactionId: string;
-  packageId: string;
-  amount: number;
-  credits: number;
-  status: string;
-  qrCode: string;
-  qrCodeBase64?: string | null;
-  expiresAt?: string | null;
+  foodDataMatches?: ExternalFoodRecord[];
+  foodDataStatus?: 'loading' | 'loaded' | 'error';
+  foodDataError?: string;
 }
 
 export interface PersonalListItem {
@@ -98,6 +78,36 @@ export interface PersonalListItem {
   imageUrl: string;
   nutritionTags: string[];
   decidedAtLabel: string;
+}
+
+export interface CreditPackage {
+  id: string;
+  name: string;
+  description: string;
+  price: number;
+  creditsAmount: number;
+  bonusLabel: string | null;
+}
+
+export interface PixTransaction {
+  id: string;
+  packageId: string;
+  status: string;
+  amount: number;
+  credits: number;
+  createdAt: string | null;
+}
+
+export interface PixPaymentState {
+  transactionId: string;
+  packageId: string;
+  amount: number;
+  credits: number;
+  status: string;
+  qrCode: string;
+  qrCodeBase64: string | null;
+  ticketUrl: string | null;
+  expiresAt: string | null;
 }
 
 export interface AiCrossAnalysis {
@@ -114,8 +124,16 @@ export interface ExternalFoodRecord {
   name: string;
   brand: string;
   ingredients: string[];
+  allergens?: string[];
+  quantity?: string;
   nutritionTags: string[];
   caloriesPer100g?: number;
+  proteinGPer100g?: number;
+  carbohydratesGPer100g?: number;
+  fatGPer100g?: number;
+  saturatedFatGPer100g?: number;
+  sugarsGPer100g?: number;
+  fiberGPer100g?: number;
   sodiumMgPer100g?: number;
   nutriScore?: string;
   imageUrl?: string;

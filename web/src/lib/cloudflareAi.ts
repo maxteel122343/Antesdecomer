@@ -1,17 +1,41 @@
-import type { AiCrossAnalysis } from '../types';
+import type { AiCrossAnalysis, FoodPost } from '../types';
+import { foodMatchText, rankSimilarFoodPosts } from './foodSimilarity';
 
-const accountId = (import.meta.env.VITE_CLOUDFLARE_ACCOUNT_ID as string | undefined) || '';
-const apiToken = (import.meta.env.VITE_CLOUDFLARE_API_TOKEN as string | undefined) || '';
+const cfUrl = (model: string) => `/api/cf-ai?model=${encodeURIComponent(model)}`;
 
-export const isCloudflareConfigured =
-  Boolean(accountId) &&
-  Boolean(apiToken) &&
-  !accountId.startsWith('YOUR_') &&
-  !apiToken.startsWith('YOUR_');
+async function assertCloudflareResponse(response: Response, operation: string): Promise<void> {
+  if (response.ok) return;
 
-const cfUrl = (model: string) => `/api/cf-ai/accounts/${accountId}/ai/run/${model}`;
+  const body = await response.text();
+  let detail = body.slice(0, 200);
+  if (body) {
+    try {
+      const payload = JSON.parse(body) as {
+        errors?: { code?: number; message?: string }[];
+        error?: string;
+        message?: string;
+      };
+      detail = Array.isArray(payload.errors)
+        ? payload.errors.map((error) => error.message).filter(Boolean).join('; ')
+        : payload.message || payload.error || detail;
+    } catch {
+      // Keep the HTTP status if the upstream response is not JSON.
+    }
+  }
 
-function extractJson(raw: string): Record<string, unknown> | null {
+  throw new Error(
+    `${operation} HTTP ${response.status}${detail ? `: ${detail}` : ''}`
+  );
+}
+
+function responseText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value == null) return '';
+  return JSON.stringify(value) ?? String(value);
+}
+
+function extractJson(value: unknown): Record<string, unknown> | null {
+  const raw = responseText(value);
   const start = raw.indexOf('{');
   const end = raw.lastIndexOf('}');
   if (start === -1 || end <= start) return null;
@@ -28,10 +52,6 @@ export async function analyzeFoodImageWeb(file: File): Promise<{
   ingredients: string[];
   nutritionTags: string[];
 }> {
-  if (!isCloudflareConfigured) {
-    throw new Error('Configure VITE_CLOUDFLARE_ACCOUNT_ID e VITE_CLOUDFLARE_API_TOKEN no arquivo .env.');
-  }
-
   const buffer = await file.arrayBuffer();
   const base64 = btoa(
     new Uint8Array(buffer).reduce((data, byte) => data + String.fromCharCode(byte), '')
@@ -43,7 +63,6 @@ export async function analyzeFoodImageWeb(file: File): Promise<{
     const resNetResp = await fetch(cfUrl('@cf/microsoft/resnet-50'), {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${apiToken}`,
         'Content-Type': 'application/octet-stream'
       },
       body: buffer
@@ -59,17 +78,17 @@ export async function analyzeFoodImageWeb(file: File): Promise<{
   // 2. Multimodal analysis with Llama 3.2 Vision
   const prompt = `Analise esta foto de alimento e responda EXCLUSIVAMENTE em JSON válido:
 {
-  "food_name": "nome curto em português",
-  "description": "resumo nutricional em 1 frase",
+    "food_name": "nome específico do alimento ou prato em português; identifique o conteúdo, não o recipiente",
+    "description": "descrição objetiva da aparência, composição e preparo visíveis",
   "ingredients": ["ingrediente 1", "ingrediente 2"],
   "nutrition_tags": ["Alto em sódio", "Glúten", "Calorias elevadas"]
 }
+  Se não conseguir identificar o prato com segurança, use um nome genérico em vez de adivinhar.
 Hints: ${resnetHints.join(', ')}`;
 
   const visionResp = await fetch(cfUrl('@cf/meta/llama-3.2-11b-vision-instruct'), {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${apiToken}`,
       'Content-Type': 'application/json'
     },
     body: JSON.stringify({
@@ -86,9 +105,7 @@ Hints: ${resnetHints.join(', ')}`;
     })
   });
 
-  if (!visionResp.ok) {
-    throw new Error(`Cloudflare Vision HTTP ${visionResp.status}`);
-  }
+  await assertCloudflareResponse(visionResp, 'Cloudflare Vision');
   const visionJson = await visionResp.json();
   const parsed = extractJson(visionJson?.result?.response || '');
 
@@ -100,19 +117,54 @@ Hints: ${resnetHints.join(', ')}`;
   };
 }
 
+export async function findSimilarCommunityFoodPostsWeb(
+  post: FoodPost,
+  candidates: FoodPost[]
+): Promise<{ post: FoodPost; score: number }[]> {
+  const eligibleCandidates = candidates.filter(
+    (candidate) =>
+      candidate.id !== post.id &&
+      (!post.authorId || candidate.authorId !== post.authorId) &&
+      candidate.isCommunityPost &&
+      candidate.imageUrl &&
+      candidate.imageUrl !== '/images/burger.jpg'
+  );
+  if (eligibleCandidates.length === 0) return [];
+
+  const texts = [post, ...eligibleCandidates].map(foodMatchText);
+  const response = await fetch(cfUrl('@cf/baai/bge-m3'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ text: texts })
+  });
+
+  await assertCloudflareResponse(response, 'Cloudflare Food Similarity');
+  const payload = (await response.json()) as { result?: { data?: number[][] } };
+  const embeddings = payload.result?.data;
+  if (
+    !Array.isArray(embeddings) ||
+    embeddings.length !== texts.length ||
+    embeddings.some(
+      (embedding) =>
+        !Array.isArray(embedding) || embedding.some((value) => !Number.isFinite(value))
+    )
+  ) {
+    throw new Error('A Cloudflare não retornou embeddings válidos para comparar os alimentos.');
+  }
+
+  return rankSimilarFoodPosts(post, eligibleCandidates, embeddings);
+}
+
 export async function crossAnalyzeCommentWeb(
   foodName: string,
   ingredients: string[],
   commentText: string
 ): Promise<AiCrossAnalysis> {
-  if (!isCloudflareConfigured) {
-    throw new Error('Configure VITE_CLOUDFLARE_ACCOUNT_ID e VITE_CLOUDFLARE_API_TOKEN no arquivo .env.');
-  }
-
   const resp = await fetch(cfUrl('@cf/meta/llama-3.1-8b-instruct'), {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${apiToken}`,
       'Content-Type': 'application/json'
     },
     body: JSON.stringify({
@@ -127,14 +179,15 @@ export async function crossAnalyzeCommentWeb(
     })
   });
 
-  if (!resp.ok) throw new Error(`Cloudflare AI HTTP ${resp.status}`);
+  await assertCloudflareResponse(resp, 'Cloudflare AI');
   const json = await resp.json();
-  const parsed = extractJson(json?.result?.response || '');
+  const raw = responseText(json?.result?.response);
+  const parsed = extractJson(raw);
 
   return {
     commentText,
     scientificExplanation: String(
-      parsed?.scientific_explanation || json?.result?.response || 'Correlação científica avaliada entre ingredientes e relato.'
+      parsed?.scientific_explanation || raw || 'Correlação científica avaliada entre ingredientes e relato.'
     ),
     accuracyPercent: Number(parsed?.accuracy_percent || 86),
     matchedIngredients: Array.isArray(parsed?.matched_ingredients) ? parsed.matched_ingredients.map(String) : [],
@@ -162,17 +215,14 @@ export async function chatNutritionWeb(
   userMessage: string,
   foodName: string,
   ingredients: string[],
-  imageInput?: File | string | null
+  imageInput?: File | string | null,
+  factsContext = ''
 ): Promise<{
   introText: string;
   possibleCauses: string[];
   accuracyPercent: number;
   recommendations: string[];
 }> {
-  if (!isCloudflareConfigured) {
-    throw new Error('Configure VITE_CLOUDFLARE_ACCOUNT_ID e VITE_CLOUDFLARE_API_TOKEN no arquivo .env.');
-  }
-
   const base64 = await toBase64FromInput(imageInput);
   const useVision = Boolean(base64);
   const model = useVision ? '@cf/meta/llama-3.2-11b-vision-instruct' : '@cf/meta/llama-3.1-8b-instruct';
@@ -180,7 +230,11 @@ export async function chatNutritionWeb(
   const prompt = `Você é um assistente nutricionista científico do app Escanear Alimento.
 Alimento em foco: ${foodName}
 Ingredientes conhecidos: ${ingredients.join(', ')}
+Dados nutricionais e fonte disponíveis:
+${factsContext.trim() || 'Nenhum dado nutricional verificado foi fornecido.'}
 Pergunta do usuário: "${userMessage}"
+
+Use os dados fornecidos sem alterar números, unidades ou fonte. Diferencie sempre valores por 100 g de valores por porção. Não estime calorias, peso, porção, ingredientes ou alergênicos ausentes; diga claramente quando a informação não estiver disponível. Não faça diagnóstico médico.
 
 Responda EXCLUSIVAMENTE em JSON válido (sem markdown):
 {
@@ -208,15 +262,14 @@ Responda EXCLUSIVAMENTE em JSON válido (sem markdown):
   const resp = await fetch(cfUrl(model), {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${apiToken}`,
       'Content-Type': 'application/json'
     },
     body: JSON.stringify({ messages, max_tokens: 480 })
   });
 
-  if (!resp.ok) throw new Error(`Cloudflare Chat AI HTTP ${resp.status}`);
+  await assertCloudflareResponse(resp, 'Cloudflare Chat AI');
   const json = await resp.json();
-  const raw = json?.result?.response || '';
+  const raw = responseText(json?.result?.response);
   const parsed = extractJson(raw);
 
   return {

@@ -24,6 +24,8 @@
 
 3. **Storage & Realtime**
    - Bucket `food-scans` para upload das fotos capturadas no Android e na Web.
+   - Bucket `profile-avatars` para fotos de perfil; cada usuário pode enviar arquivos apenas para sua própria pasta.
+   - As fotos de perfil ficam no Auth e em `profiles`, e são refletidas nos posts do autor.
    - Canal Realtime escutando `INSERT` em `comments`, `post_likes` e `comment_likes`.
 
 ---
@@ -33,3 +35,10 @@
 Execute em ordem no **SQL Editor** do painel Supabase:
 1. `supabase/migrations/001_initial_schema.sql`
 2. `supabase/migrations/002_feed_likes_comments.sql`
+3. `supabase/migrations/003_credits_mercadopago.sql`
+4. `supabase/migrations/004_food_ate_likes.sql`
+5. `supabase/migrations/005_profile_avatars.sql`
+6. `supabase/migrations/006_credits_mercadopago.sql`
+
+Para configurar os pagamentos PIX e publicar as Edge Functions, siga
+[`MERCADO_PAGO_INTEGRACAO.md`](./MERCADO_PAGO_INTEGRACAO.md).
