@@ -252,16 +252,34 @@ export default function App() {
     fetchRemoteFoodPosts()
       .then(async (remotePosts) => {
         if (remotePosts.length === 0) return;
-        const hydrated = await Promise.all(
+        const hydrationResults = await Promise.all(
           remotePosts.map(async (p) => {
-            const comments = await fetchCommentsForFood(p.id);
-            return { ...p, comments: comments.length ? comments : p.comments };
+            try {
+              const comments = await fetchCommentsForFood(p.id);
+              return {
+                post: { ...p, comments: comments.length ? comments : p.comments },
+                error: null
+              };
+            } catch (error) {
+              return { post: p, error };
+            }
           })
         );
         setPosts((prev) => {
           const existingIds = new Set(prev.map((p) => p.id));
-          return [...hydrated.filter((p) => !existingIds.has(p.id)), ...prev];
+          return [
+            ...hydrationResults
+              .map((result) => result.post)
+              .filter((post) => !existingIds.has(post.id)),
+            ...prev
+          ];
         });
+        const commentLoadError = hydrationResults.find((result) => result.error)?.error;
+        if (commentLoadError) {
+          const detail =
+            commentLoadError instanceof Error ? ` ${commentLoadError.message}` : '';
+          setToast(`As postagens foram carregadas, mas alguns comentários falharam.${detail}`);
+        }
       })
       .catch((error) => {
         setToast(

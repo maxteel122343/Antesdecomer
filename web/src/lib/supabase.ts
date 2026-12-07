@@ -150,6 +150,15 @@ export async function saveFoodScanPost(post: FoodPost, user: User | null): Promi
   if (!supabase) throw new Error('Supabase não está configurado para publicar posts.');
   if (!user) throw new Error('Entre na sua conta para publicar na comunidade.');
 
+  const caloriesKcal =
+    post.caloriesKcal === undefined || !Number.isFinite(post.caloriesKcal)
+      ? null
+      : Math.round(post.caloriesKcal);
+  const sodiumMg =
+    post.sodiumMg === undefined || !Number.isFinite(post.sodiumMg)
+      ? null
+      : Math.round(post.sodiumMg);
+
   const { error: foodError } = await supabase.from('foods').insert({
     id: post.id,
     name: post.name,
@@ -157,8 +166,8 @@ export async function saveFoodScanPost(post: FoodPost, user: User | null): Promi
     image_url: post.imageUrl,
     ingredients: post.ingredients,
     nutrition_tags: post.nutritionTags,
-    calories_kcal: post.caloriesKcal ?? null,
-    sodium_mg: post.sodiumMg ?? null
+    calories_kcal: caloriesKcal,
+    sodium_mg: sodiumMg
   });
   if (foodError && foodError.code !== '23505') throw foodError;
 
@@ -175,8 +184,8 @@ export async function saveFoodScanPost(post: FoodPost, user: User | null): Promi
     author_avatar_url: post.authorAvatarUrl ?? null,
     likes_count: post.likesCount,
     comments_count: post.totalCommentsCount,
-    calories_kcal: post.caloriesKcal ?? null,
-    sodium_mg: post.sodiumMg ?? null
+    calories_kcal: caloriesKcal,
+    sodium_mg: sodiumMg
   });
   if (error) throw error;
 }
