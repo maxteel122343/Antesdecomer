@@ -39,6 +39,7 @@ Execute em ordem no **SQL Editor** do painel Supabase:
 4. `supabase/migrations/004_food_ate_likes.sql`
 5. `supabase/migrations/005_profile_avatars.sql`
 6. `supabase/migrations/006_credits_mercadopago.sql`
+7. `supabase/migrations/007_default_ai_credits.sql`
 
 Para configurar os pagamentos PIX e publicar as Edge Functions, siga
 [`MERCADO_PAGO_INTEGRACAO.md`](./MERCADO_PAGO_INTEGRACAO.md).

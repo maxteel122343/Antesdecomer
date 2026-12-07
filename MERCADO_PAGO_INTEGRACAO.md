@@ -4,7 +4,7 @@ A Web e o Android usam o mesmo saldo Supabase, os mesmos pacotes e as mesmas Edg
 
 ## Regras do produto
 
-- Contas novas recebem 50 créditos no perfil; visitantes Web recebem 50 créditos locais, sem possibilidade de comprar até entrar em uma conta.
+- Contas novas e visitantes Web recebem 150 créditos (30 análises a 5 créditos cada). Visitantes não podem comprar até entrar em uma conta; saldos já existentes não são alterados.
 - Cada análise ou mensagem iniciada pelo usuário com IA custa 5 créditos.
 - A publicação do comentário continua gratuita. Se houver saldo, a análise automática que acompanha o envio custa 5 créditos; sem saldo, o comentário é salvo e a análise é ignorada.
 - Pacotes: R$ 5 por 50 créditos, R$ 20 por 250 créditos e R$ 50 por 750 créditos.
@@ -29,6 +29,7 @@ Execute as migrations em ordem, no projeto Supabase correto:
 4. `supabase/migrations/004_food_ate_likes.sql`
 5. `supabase/migrations/005_profile_avatars.sql`
 6. `supabase/migrations/006_credits_mercadopago.sql`
+7. `supabase/migrations/007_default_ai_credits.sql`
 
 Configure no Supabase os secrets `MERCADOPAGO_ACCESS_TOKEN` e `MERCADOPAGO_WEBHOOK_SECRET`. As Edge Functions também precisam das variáveis Supabase `SUPABASE_URL`, `SUPABASE_ANON_KEY` e `SUPABASE_SERVICE_ROLE_KEY`; o Supabase normalmente as disponibiliza no ambiente das Functions. Nunca coloque o Access Token, a assinatura do webhook ou a `service_role` em `.env` da Web, Vercel, Android ou código-fonte.
 

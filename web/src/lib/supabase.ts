@@ -9,7 +9,7 @@ import type {
   PixTransaction
 } from '../types';
 
-export const INITIAL_FREE_CREDITS = 50;
+export const INITIAL_FREE_CREDITS = 150;
 export const AI_ACTION_CREDIT_COST = 5;
 
 export const DEFAULT_CREDIT_PACKAGES: CreditPackage[] = [
