@@ -5,8 +5,10 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock,
   Download,
   Heart,
@@ -29,6 +31,7 @@ import {
 } from 'lucide-react';
 import type {
   ChatMessage,
+  CommentReply,
   CommentCategory,
   DecisionType,
   FoodComment,
@@ -53,6 +56,7 @@ interface FeedPostCardProps {
   onSubmitInlineComment: (post: FoodPost, category: CommentCategory, text: string) => Promise<boolean>;
   onAskFoodChat: (post: FoodPost, question: string, factsContext: string) => Promise<ChatMessage>;
   onOpenReply: (comment: FoodComment) => void;
+  onReplyToReply: (parentComment: FoodComment, reply: CommentReply) => void;
   onShareComment: (comment: FoodComment) => void;
   onAnalyzeComment: (comment: FoodComment) => void;
   onAnalyzePostImage: (post: FoodPost) => void;
@@ -169,6 +173,7 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
   onSubmitInlineComment,
   onAskFoodChat,
   onOpenReply,
+  onReplyToReply,
   onShareComment,
   onAnalyzeComment,
   onAnalyzePostImage,
@@ -210,7 +215,6 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
 
   const visibleComments = [...post.comments]
     .filter((c) => c.category === selectedCategory)
-    .sort((a, b) => Number(b.isMarkedDecisor) - Number(a.isMarkedDecisor) || b.decisorCount - a.decisorCount)
     .slice(0, 3);
   const ratingTotals = post.comments.reduce(
     (totals, comment) => {
@@ -226,7 +230,7 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
       : null;
   const roundedCommunityRating = communityRating === null ? null : Number(communityRating.toFixed(1));
 
-  const [panelTab, setPanelTab] = useState<'comments' | 'info' | 'chat'>('comments');
+  const [panelTab, setPanelTab] = useState<'comments' | 'info' | 'chat' | 'collapsed'>('comments');
   const [isPhotoExpanded, setIsPhotoExpanded] = useState(!post.collapseImageInitially);
   const [isVerticalLayout, setIsVerticalLayout] = useState(true);
   const [isProductSummaryVisible, setIsProductSummaryVisible] = useState(false);
@@ -947,13 +951,17 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
                   type="button"
                   role="tab"
                   aria-selected={panelTab === 'comments'}
-                  onClick={() => setPanelTab('comments')}
+                  aria-expanded={panelTab === 'comments'}
+                  onClick={() => setPanelTab((current) => current === 'comments' ? 'collapsed' : 'comments')}
                   className={`flex items-center justify-center gap-1 border-r border-gray-200 px-1 py-2 text-[10px] font-bold ${
                     panelTab === 'comments' ? accentText : 'text-gray-500'
                   }`}
                 >
                   <MessageCircle className="h-3.5 w-3.5" />
                   Comentários
+                  {panelTab === 'comments'
+                    ? <ChevronUp className="h-3 w-3" />
+                    : <ChevronDown className="h-3 w-3" />}
                 </button>
                 <button
                   type="button"
@@ -1043,6 +1051,30 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
                             </button>
                           </div>
                         </div>
+                        {c.replies.length > 0 && (
+                          <div className="ml-4 mt-2 space-y-1.5 border-l-2 border-gray-200 pl-2">
+                            {c.replies.map((reply) => (
+                              <div key={reply.id} className="rounded-lg bg-gray-50 px-2 py-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <p className="truncate text-[10px] font-semibold text-gray-800">
+                                    {reply.authorName}
+                                    <span className="font-normal text-gray-400"> · {reply.timeAgo}</span>
+                                  </p>
+                                  <button
+                                    type="button"
+                                    onClick={() => onReplyToReply(c, reply)}
+                                    className="shrink-0 text-[9px] font-semibold text-green-800 hover:underline"
+                                  >
+                                    Responder
+                                  </button>
+                                </div>
+                                <p className="mt-0.5 whitespace-pre-wrap text-[10px] leading-snug text-gray-700">
+                                  {reply.text}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -1056,7 +1088,7 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
                         : 'Compartilhe um ponto positivo'}
                     </label>
                     <p className="mb-1 text-[9px] text-gray-500">
-                      Comentário gratuito · análise com IA usa 5 créditos.
+                      Seu comentário será publicado sem análise automática e sem custo de créditos.
                     </p>
                     <div className="flex items-end gap-1.5">
                       <textarea

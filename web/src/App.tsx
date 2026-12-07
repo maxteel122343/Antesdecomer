@@ -154,8 +154,10 @@ export default function App() {
     alreadyAte: false
   });
   const [commentDraft, setCommentDraft] = useState('');
+  const [commentSubmissionError, setCommentSubmissionError] = useState<string | null>(null);
   const [replyTarget, setReplyTarget] = useState<FoodComment | null>(null);
   const [replyDraft, setReplyDraft] = useState('');
+  const [replySubmissionError, setReplySubmissionError] = useState<string | null>(null);
 
   const [musicOn, setMusicOn] = useState(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -744,7 +746,7 @@ export default function App() {
     const remoteId = await insertRemoteComment(post.id, authorName, category, text, user);
 
     const newComment: FoodComment = {
-      id: remoteId || `c_${Date.now()}`,
+      id: remoteId,
       foodId: post.id,
       category,
       authorName,
@@ -765,7 +767,9 @@ export default function App() {
     setPosts((prev) =>
       prev.map((p) =>
         p.id === post.id
-          ? { ...p, totalCommentsCount: p.totalCommentsCount + 1, comments: [newComment, ...p.comments] }
+          ? p.comments.some((comment) => comment.id === newComment.id)
+            ? p
+            : { ...p, totalCommentsCount: p.totalCommentsCount + 1, comments: [newComment, ...p.comments] }
           : p
       )
     );
@@ -774,47 +778,83 @@ export default function App() {
 
   const handleSubmitComment = async (e: React.FormEvent) => {
     e.preventDefault();
-    const submitted = await submitComment(activePost, selectedCategory, commentDraft);
-    if (!submitted) return;
-    setCommentDraft('');
-    setComposerState({ open: false, alreadyAte: false });
+    setCommentSubmissionError(null);
+    try {
+      const submitted = await submitComment(activePost, selectedCategory, commentDraft);
+      if (!submitted) return;
+      setCommentDraft('');
+      setCommentSubmissionError(null);
+      setComposerState({ open: false, alreadyAte: false });
+    } catch (error) {
+      setCommentSubmissionError(
+        error instanceof Error ? error.message : 'Não foi possível publicar o comentário.'
+      );
+    }
+  };
+
+  const handleOpenReply = (comment: FoodComment, initialDraft = '') => {
+    if (!user) {
+      setToast('Entre na sua conta para responder aos comentários.');
+      setShowAuthModal(true);
+      return;
+    }
+    setReplyTarget(comment);
+    setReplyDraft(initialDraft);
+    setReplySubmissionError(null);
   };
 
   const handleSubmitReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!replyTarget || !replyDraft.trim()) return;
+    setReplySubmissionError(null);
     const authorName = (user?.user_metadata?.display_name as string) || 'Você';
-    await insertRemoteComment(activePost.id, authorName, selectedCategory, replyDraft.trim(), user, replyTarget.id);
+    const text = replyDraft.trim();
+    try {
+      const replyId = await insertRemoteComment(
+        replyTarget.foodId,
+        authorName,
+        replyTarget.category,
+        text,
+        user,
+        replyTarget.id
+      );
 
-    setPosts((prev) =>
-      prev.map((p) =>
-        p.id === activePost.id
-          ? {
-              ...p,
-              comments: p.comments.map((c) =>
-                c.id === replyTarget.id
-                  ? {
-                      ...c,
-                      replies: [
-                        ...c.replies,
-                        {
-                          id: `r_${Date.now()}`,
-                          commentId: c.id,
-                          authorName,
-                          text: replyDraft.trim(),
-                          timeAgo: 'agora'
-                        }
-                      ]
-                    }
-                  : c
-              )
-            }
-          : p
-      )
-    );
-    setReplyTarget(null);
-    setReplyDraft('');
-    setToast('Resposta enviada!');
+      setPosts((prev) =>
+        prev.map((p) =>
+          p.id === replyTarget.foodId
+            ? {
+                ...p,
+                comments: p.comments.map((c) =>
+                  c.id === replyTarget.id
+                    ? {
+                        ...c,
+                        replies: c.replies.some((reply) => reply.id === replyId)
+                          ? c.replies
+                          : [
+                            ...c.replies,
+                            {
+                            id: replyId,
+                            commentId: c.id,
+                            authorName,
+                            text,
+                            timeAgo: 'agora'
+                          }
+                          ]
+                      }
+                    : c
+                )
+              }
+            : p
+        )
+      );
+      setReplyTarget(null);
+      setReplyDraft('');
+      setReplySubmissionError(null);
+    } catch (error) {
+      setReplySubmissionError(
+        error instanceof Error ? error.message : 'Não foi possível publicar a resposta.'
+      );
+    }
   };
 
   const handleDecide = async (post: FoodPost, decision: DecisionType) => {
@@ -1318,6 +1358,19 @@ export default function App() {
 
           <div className="flex items-center gap-1">
             <button
+              type="button"
+              onClick={() => {
+                setPaymentError(null);
+                setShowCreditsModal(true);
+              }}
+              className="flex h-8 items-center gap-1 rounded-full bg-green-50 px-2 text-[10px] font-bold text-green-800 hover:bg-green-100"
+              aria-label={`Saldo de créditos: ${credits}. Abrir depósito de créditos`}
+              title="Adicionar créditos"
+            >
+              <Wallet className="h-3.5 w-3.5" />
+              <span>{credits}</span>
+            </button>
+            <button
               onClick={() => setShowScannerModal(true)}
               className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-gray-100"
               aria-label="Escanear foto"
@@ -1437,7 +1490,8 @@ export default function App() {
               onOpenCommentComposer={(alreadyAte) => setComposerState({ open: true, alreadyAte })}
               onSubmitInlineComment={submitComment}
               onAskFoodChat={askFoodChat}
-              onOpenReply={(c) => setReplyTarget(c)}
+              onOpenReply={handleOpenReply}
+              onReplyToReply={(comment, reply) => handleOpenReply(comment, `@${reply.authorName} `)}
               onShareComment={(c) => {
                 navigator.clipboard?.writeText(`${post.name} — ${c.authorName}: "${c.text}"`);
                 setToast('Comentário copiado para compartilhar!');
@@ -1540,14 +1594,8 @@ export default function App() {
           onSelectCategory={setSelectedCategory}
           onToggleLike={handleToggleCommentLike}
           onToggleDecisor={handleToggleDecisor}
-          onOpenReply={(c) => {
-            setReplyTarget(c);
-            setReplyDraft('');
-          }}
-          onReplyToReply={(parent: FoodComment, r: CommentReply) => {
-            setReplyTarget(parent);
-            setReplyDraft(`@${r.authorName} `);
-          }}
+          onOpenReply={handleOpenReply}
+          onReplyToReply={(parent, reply) => handleOpenReply(parent, `@${reply.authorName} `)}
           onShareComment={(c) => {
             navigator.clipboard?.writeText(`${activePost.name} — ${c.authorName}: "${c.text}"`);
             setToast('Comentário copiado!');
@@ -1661,15 +1709,24 @@ export default function App() {
             <textarea
               rows={3}
               value={commentDraft}
-              onChange={(e) => setCommentDraft(e.target.value)}
+              onChange={(e) => {
+                setCommentDraft(e.target.value);
+                setCommentSubmissionError(null);
+              }}
               placeholder="Ex: Me deixou com náusea, ou achei muito salgado..."
               className="mt-3 w-full rounded-xl border border-gray-300 p-3 text-sm"
               required
             />
+            {commentSubmissionError && (
+              <p role="alert" className="mt-2 text-xs text-red-600">{commentSubmissionError}</p>
+            )}
             <div className="mt-3 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setComposerState({ open: false, alreadyAte: false })}
+                onClick={() => {
+                  setComposerState({ open: false, alreadyAte: false });
+                  setCommentSubmissionError(null);
+                }}
                 className="rounded-xl px-4 py-2 text-xs font-bold text-gray-600 hover:bg-gray-100"
               >
                 Cancelar
@@ -1694,15 +1751,24 @@ export default function App() {
             <textarea
               rows={2}
               value={replyDraft}
-              onChange={(e) => setReplyDraft(e.target.value)}
+              onChange={(e) => {
+                setReplyDraft(e.target.value);
+                setReplySubmissionError(null);
+              }}
               placeholder="Escreva sua resposta..."
               className="mt-3 w-full rounded-xl border border-gray-300 p-3 text-sm"
               required
             />
+            {replySubmissionError && (
+              <p role="alert" className="mt-2 text-xs text-red-600">{replySubmissionError}</p>
+            )}
             <div className="mt-3 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setReplyTarget(null)}
+                onClick={() => {
+                  setReplyTarget(null);
+                  setReplySubmissionError(null);
+                }}
                 className="rounded-xl px-4 py-2 text-xs font-bold text-gray-600 hover:bg-gray-100"
               >
                 Cancelar

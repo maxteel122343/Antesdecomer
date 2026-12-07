@@ -228,7 +228,7 @@ export async function fetchCommentsForFood(foodId: string): Promise<FoodComment[
     .from('comments')
     .select('*')
     .eq('food_id', foodId)
-    .order('decisor_count', { ascending: false });
+    .order('created_at', { ascending: false });
   if (error) throw error;
   if (!data) return [];
 
@@ -256,7 +256,7 @@ export async function fetchCommentsForFood(foodId: string): Promise<FoodComment[
       decisorCount: c.decisor_count ?? 0,
       isMarkedDecisor: false,
       decisorAvatars: [],
-      replies: (repliesByParent.get(c.id) || []).map((r) => ({
+      replies: [...(repliesByParent.get(c.id) || [])].reverse().map((r) => ({
         id: r.id,
         commentId: c.id,
         authorName: r.author_name,
@@ -273,13 +273,14 @@ export async function insertRemoteComment(
   content: string,
   user: User | null,
   parentCommentId?: string
-): Promise<string | null> {
-  if (!supabase) return null;
+): Promise<string> {
+  if (!supabase) throw new Error('O serviço de comentários está indisponível.');
+  if (!user) throw new Error('Entre na sua conta para publicar comentários e respostas.');
   const { data, error } = await supabase
     .from('comments')
     .insert({
       food_id: foodId,
-      user_id: user?.id ?? null,
+      user_id: user.id,
       author_name: authorName,
       category,
       content,
@@ -289,8 +290,9 @@ export async function insertRemoteComment(
     })
     .select('id')
     .single();
-  if (error) return null;
-  return data?.id ?? null;
+  if (error) throw new Error(`Não foi possível publicar o comentário: ${error.message}`);
+  if (!data?.id) throw new Error('Não foi possível confirmar a publicação do comentário.');
+  return data.id;
 }
 
 export async function persistPostLike(postId: string, newCount: number, liked: boolean, user: User | null) {

@@ -45,12 +45,7 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
   onClose
 }) => {
   const filteredComments = [...post.comments]
-    .filter((comment) => comment.category === selectedCategory)
-    .sort(
-      (a, b) =>
-        Number(b.isMarkedDecisor) - Number(a.isMarkedDecisor) ||
-        b.decisorCount - a.decisorCount
-    );
+    .filter((comment) => comment.category === selectedCategory);
 
   const tabs: { key: CommentCategory; label: string; colorClass: string; barClass: string }[] = [
     { key: 'critical', label: 'Críticos', colorClass: 'text-red-600', barClass: 'bg-red-600' },
