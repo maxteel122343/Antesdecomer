@@ -86,11 +86,14 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
     value === undefined || !Number.isFinite(value) ? 'Não informado' : `${Number(value.toFixed(1))} ${unit}`;
 
   const buildFoodFactsContext = (post: FoodPost) => {
-    const match = post.foodDataMatches?.find(
+    const selectedMatch = post.foodDataMatches?.find(
       (record) => `${record.source}:${record.externalId}` === selectedMatchKey
-    ) || post.foodDataMatches?.[0];
+    );
+    const matches = selectedMatch
+      ? [selectedMatch]
+      : (post.foodDataMatches || []).slice(0, 3);
 
-    if (!match) {
+    if (!matches.length) {
       return [
         `Alimento: ${post.name}.`,
         `Descrição: ${post.description}.`,
@@ -101,14 +104,17 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
     }
 
     return [
-      `Produto identificado: ${match.name}.`,
-      `Marca: ${match.brand}.`,
-      `Fonte: ${match.source}.`,
-      `Peso ou porção informado: ${match.quantity || 'não informado'}.`,
-      `Valores por 100 g — energia: ${formatNutrient(match.caloriesPer100g, 'kcal')}; proteína: ${formatNutrient(match.proteinGPer100g, 'g')}; carboidratos: ${formatNutrient(match.carbohydratesGPer100g, 'g')}; gorduras: ${formatNutrient(match.fatGPer100g, 'g')}; sódio: ${formatNutrient(match.sodiumMgPer100g, 'mg')}.`,
-      `Ingredientes no cadastro: ${match.ingredients.join(', ') || 'não informados'}.`,
-      `Alérgenos declarados: ${match.allergens?.join(', ') || 'não informados'}.`,
-      'Não estime valores ausentes e diferencie os dados da API de hipóteses.'
+      'Registros nutricionais encontrados; cada registro pode representar variedade ou preparo diferente:',
+      ...matches.map((match, index) => [
+        `Registro ${index + 1}: ${match.name}.`,
+        `Marca: ${match.brand}.`,
+        `Fonte: ${match.source}.`,
+        `Peso ou porção informado: ${match.quantity || 'não informado'}.`,
+        `Valores por 100 g — energia: ${formatNutrient(match.caloriesPer100g, 'kcal')}; proteína: ${formatNutrient(match.proteinGPer100g, 'g')}; carboidratos: ${formatNutrient(match.carbohydratesGPer100g, 'g')}; gorduras: ${formatNutrient(match.fatGPer100g, 'g')}; sódio: ${formatNutrient(match.sodiumMgPer100g, 'mg')}.`,
+        `Ingredientes no cadastro: ${match.ingredients.join(', ') || 'não informados'}.`,
+        `Alérgenos declarados: ${match.allergens?.join(', ') || 'não informados'}.`
+      ].join(' ')),
+      'Não trate variedades diferentes como equivalentes. Não estime valores ausentes e diferencie os dados da API de hipóteses.'
     ].join('\n');
   };
 

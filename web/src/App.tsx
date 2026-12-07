@@ -1190,15 +1190,14 @@ export default function App() {
       isFromUser: false,
       text: response.introText,
       possibleCauses: response.possibleCauses,
-      accuracyPercent: response.accuracyPercent,
       recommendations: response.recommendations,
       timestampLabel: timeNowHHmm()
     };
   };
 
   const buildChatFoodFactsContext = (targetFood: FoodPost): string => {
-    const match = targetFood.foodDataMatches?.[0];
-    if (!match) {
+    const matches = targetFood.foodDataMatches || [];
+    if (!matches.length) {
       return [
         `Alimento em foco: ${targetFood.name}.`,
         `Ingredientes do post, ainda não confirmados pela API: ${targetFood.ingredients.join(', ') || 'não informados'}.`,
@@ -1206,14 +1205,20 @@ export default function App() {
       ].join('\n');
     }
 
+    const selectedMatchKey = targetFood.similarPhotos.find((photo) => photo.isSelected)?.foodDataMatchKey;
+    const selectedMatch = matches.find(
+      (match) => `${match.source}:${match.externalId}` === selectedMatchKey
+    );
+    const records = selectedMatch ? [selectedMatch] : matches.slice(0, 3);
+
     return [
-      `Produto identificado: ${match.name}.`,
-      `Fonte do cadastro: ${match.source}.`,
-      `Peso ou porção na fonte: ${match.quantity || 'não informado'}.`,
-      `Por 100 g — energia: ${match.caloriesPer100g ?? 'não informada'} kcal; proteína: ${match.proteinGPer100g ?? 'não informada'} g; carboidratos: ${match.carbohydratesGPer100g ?? 'não informados'} g; gorduras: ${match.fatGPer100g ?? 'não informadas'} g; sódio: ${match.sodiumMgPer100g ?? 'não informado'} mg.`,
-      `Ingredientes no cadastro: ${match.ingredients.join(', ') || 'não informados'}.`,
-      `Alérgenos declarados: ${match.allergens?.join(', ') || 'não informados'}.`,
-      'Preserve os valores e a fonte; não estime valores ausentes nem faça diagnóstico.'
+      'Registros nutricionais encontrados; cada registro pode representar variedade ou preparo diferente:',
+      ...records.map((match, index) => [
+        `Registro ${index + 1}: ${match.name}.`,
+        `Fonte: ${match.source}.`,
+        `Por 100 g — energia: ${match.caloriesPer100g ?? 'não informada'} kcal; proteína: ${match.proteinGPer100g ?? 'não informada'} g; carboidratos: ${match.carbohydratesGPer100g ?? 'não informados'} g; gorduras: ${match.fatGPer100g ?? 'não informadas'} g; sódio: ${match.sodiumMgPer100g ?? 'não informado'} mg.`
+      ].join(' ')),
+      'Não trate variedades diferentes como equivalentes. Preserve os valores e a fonte; não estime valores ausentes nem faça diagnóstico.'
     ].join('\n');
   };
 
@@ -1236,12 +1241,32 @@ export default function App() {
     setChatMessages((prev) => [...prev, userMsg]);
     setIsChatThinking(true);
     try {
+      let factsContext = targetFood ? buildChatFoodFactsContext(targetFood) : '';
+      if (!targetFood) {
+        const matches = await searchFoodDatabasesWeb(promptText);
+        factsContext = matches.length
+          ? [
+              'Registros nutricionais encontrados; cada registro pode representar variedade ou preparo diferente:',
+              ...matches.slice(0, 3).map((match, index) => [
+                `Registro ${index + 1}: ${match.name}.`,
+                `Fonte: ${match.source}.`,
+                `Por 100 g — energia: ${match.caloriesPer100g ?? 'não informada'} kcal; proteína: ${match.proteinGPer100g ?? 'não informada'} g; carboidratos: ${match.carbohydratesGPer100g ?? 'não informados'} g; gorduras: ${match.fatGPer100g ?? 'não informadas'} g; sódio: ${match.sodiumMgPer100g ?? 'não informado'} mg.`
+              ].join(' ')),
+              'Não trate variedades diferentes como equivalentes. Preserve os valores e a fonte; não estime valores ausentes.'
+            ].join('\n')
+          : `Nenhum registro nutricional verificado foi encontrado para "${promptText}". Não invente valores e informe essa limitação.`;
+      }
+
       const res = await chatNutritionWeb(
         promptText,
-        targetFood?.name || 'não especificado',
+        targetFood?.name || promptText,
         targetFood?.ingredients || [],
         imageInput ?? targetFood?.imageUrl,
-        targetFood ? buildChatFoodFactsContext(targetFood) : ''
+        factsContext,
+        chatMessages.slice(-10).map((message) => ({
+          role: message.isFromUser ? 'user' : 'assistant',
+          content: message.text || (message.imageUrl ? '[Imagem de alimento enviada anteriormente]' : '')
+        }))
       );
       setChatMessages((prev) => [
         ...prev,
@@ -1250,7 +1275,6 @@ export default function App() {
           isFromUser: false,
           text: res.introText,
           possibleCauses: res.possibleCauses,
-          accuracyPercent: res.accuracyPercent,
           recommendations: res.recommendations,
           timestampLabel: timeNowHHmm()
         }

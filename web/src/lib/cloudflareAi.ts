@@ -216,11 +216,11 @@ export async function chatNutritionWeb(
   foodName: string,
   ingredients: string[],
   imageInput?: File | string | null,
-  factsContext = ''
+  factsContext = '',
+  conversationHistory: { role: 'user' | 'assistant'; content: string }[] = []
 ): Promise<{
   introText: string;
   possibleCauses: string[];
-  accuracyPercent: number;
   recommendations: string[];
 }> {
   const base64 = await toBase64FromInput(imageInput);
@@ -232,32 +232,36 @@ Alimento em foco: ${foodName}
 Ingredientes conhecidos: ${ingredients.join(', ')}
 Dados nutricionais e fonte disponíveis:
 ${factsContext.trim() || 'Nenhum dado nutricional verificado foi fornecido.'}
-Pergunta do usuário: "${userMessage}"
+  Pergunta atual do usuário: "${userMessage}"
 
-Use os dados fornecidos sem alterar números, unidades ou fonte. Diferencie sempre valores por 100 g de valores por porção. Não estime calorias, peso, porção, ingredientes ou alergênicos ausentes; diga claramente quando a informação não estiver disponível. Não faça diagnóstico médico.
+  Converse naturalmente e responda primeiro à pergunta atual, considerando o histórico da conversa. Faça uma pergunta curta quando precisar saber a variedade, o preparo ou a porção para responder com segurança; não repita um relatório completo em toda mensagem. Use os dados fornecidos sem alterar números, unidades ou fonte. Diferencie sempre valores por 100 g de valores por porção. Não estime calorias, peso, porção, ingredientes ou alergênicos ausentes; diga claramente quando a informação não estiver disponível. Não faça diagnóstico médico.
+Se houver registros de variedades ou preparos diferentes e o usuário não especificar qual deseja, deixe a diferença clara e não escolha um valor como se fosse universal. Cite a fonte dos valores utilizados.
 
 Responda EXCLUSIVAMENTE em JSON válido (sem markdown):
 {
-  "intro_text": "explicação objetiva em português",
-  "possible_causes": ["causa 1", "causa 2", "causa 3"],
-  "accuracy_percent": 84,
-  "recommendations": ["recomendação 1", "recomendação 2", "recomendação 3"]
+    "intro_text": "resposta conversacional em português",
+    "possible_causes": [],
+    "recommendations": []
 }`;
 
-  const messages = useVision
-    ? [
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: prompt },
-            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${base64}` } }
-          ]
-        }
-      ]
-    : [
-        { role: 'system', content: 'Responda apenas JSON válido em português brasileiro.' },
-        { role: 'user', content: prompt }
-      ];
+    const recentHistory = conversationHistory.slice(-10).map((turn) => ({
+      role: turn.role,
+      content: turn.content.slice(0, 1200)
+    }));
+    const userContent = useVision
+      ? [
+          { type: 'text', text: prompt },
+          { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${base64}` } }
+        ]
+      : prompt;
+    const messages = [
+      {
+        role: 'system',
+        content: 'Responda em português brasileiro, mantenha o contexto da conversa e retorne apenas JSON válido.'
+      },
+      ...recentHistory,
+      { role: 'user', content: userContent }
+    ];
 
   const resp = await fetch(cfUrl(model), {
     method: 'POST',
@@ -275,7 +279,6 @@ Responda EXCLUSIVAMENTE em JSON válido (sem markdown):
   return {
     introText: String(parsed?.intro_text || raw || `Análise gerada para ${foodName}.`),
     possibleCauses: Array.isArray(parsed?.possible_causes) ? parsed.possible_causes.map(String) : [],
-    accuracyPercent: Number(parsed?.accuracy_percent || 84),
     recommendations: Array.isArray(parsed?.recommendations) ? parsed.recommendations.map(String) : []
   };
 }

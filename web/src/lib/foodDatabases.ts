@@ -65,6 +65,17 @@ function normalizeText(value: string): string {
     .trim();
 }
 
+function getUsdaSearchQuery(query: string): string {
+  const normalizedQuery = normalizeText(query);
+  if (/\bfeijao preto\b/.test(normalizedQuery)) {
+    return 'beans black mature seeds cooked boiled without salt';
+  }
+  if (/\bfeijao\b/.test(normalizedQuery)) {
+    return 'beans mature seeds cooked boiled without salt';
+  }
+  return query;
+}
+
 function relevanceScore(query: string, record: ExternalFoodRecord): number {
   const normalizedQuery = normalizeText(query);
   const normalizedName = normalizeText(record.name);
@@ -89,11 +100,12 @@ export async function searchFoodDatabasesWeb(query: string): Promise<ExternalFoo
   if (!trimmedQuery) return [];
 
   const encodedQuery = encodeURIComponent(trimmedQuery);
+  const usdaQuery = getUsdaSearchQuery(trimmedQuery);
   const offUrl =
     `https://world.openfoodfacts.org/api/v2/search?search_terms=${encodedQuery}` +
     '&page_size=5&fields=code,product_name,product_name_pt,brands,quantity,ingredients_text,' +
     'ingredients_text_pt,allergens_tags,nutriscore_grade,image_front_small_url,nutriments';
-  const usdaUrl = `/api/usda?query=${encodedQuery}&pageSize=5`;
+  const usdaUrl = `/api/usda?query=${encodeURIComponent(usdaQuery)}&pageSize=5`;
 
   const [offResult, usdaResult] = await Promise.allSettled([
     fetchJson<OpenFoodFactsResponse>(offUrl),
@@ -103,7 +115,7 @@ export async function searchFoodDatabasesWeb(query: string): Promise<ExternalFoo
     throw new Error('Não foi possível consultar as bases de alimentos. Tente novamente.');
   }
 
-  const records: ExternalFoodRecord[] = [];
+  const records: { record: ExternalFoodRecord; query: string }[] = [];
 
   if (offResult.status === 'fulfilled' && Array.isArray(offResult.value.products)) {
     for (const product of offResult.value.products) {
@@ -122,32 +134,35 @@ export async function searchFoodDatabasesWeb(query: string): Promise<ExternalFoo
       }
 
       records.push({
-        source: 'Open Food Facts',
-        externalId: String(product.code || name),
-        name,
-        brand: product.brands || 'Open Food Facts',
-        quantity: product.quantity,
-        ingredients: String(product.ingredients_text_pt || product.ingredients_text || '')
-          .split(/[,;]/)
-          .map((ingredient) => ingredient.trim())
-          .filter(Boolean)
-          .slice(0, 20),
-        allergens: (product.allergens_tags || []).map((allergen) =>
-          allergen.split(':').pop()?.replace(/-/g, ' ') || allergen
-        ),
-        nutritionTags,
-        caloriesPer100g: numberOrUndefined(nutrients['energy-kcal_100g']),
-        proteinGPer100g: numberOrUndefined(nutrients.proteins_100g),
-        carbohydratesGPer100g: numberOrUndefined(nutrients.carbohydrates_100g),
-        fatGPer100g: numberOrUndefined(nutrients.fat_100g),
-        saturatedFatGPer100g: numberOrUndefined(nutrients['saturated-fat_100g']),
-        sugarsGPer100g: numberOrUndefined(nutrients.sugars_100g),
-        fiberGPer100g: numberOrUndefined(nutrients.fiber_100g),
-        sodiumMgPer100g: sodiumGrams === undefined ? undefined : Math.round(sodiumGrams * 1000),
-        nutriScore: product.nutriscore_grade
-          ? product.nutriscore_grade.toUpperCase()
-          : undefined,
-        imageUrl: product.image_front_small_url
+        record: {
+          source: 'Open Food Facts',
+          externalId: String(product.code || name),
+          name,
+          brand: product.brands || 'Open Food Facts',
+          quantity: product.quantity,
+          ingredients: String(product.ingredients_text_pt || product.ingredients_text || '')
+            .split(/[,;]/)
+            .map((ingredient) => ingredient.trim())
+            .filter(Boolean)
+            .slice(0, 20),
+          allergens: (product.allergens_tags || []).map((allergen) =>
+            allergen.split(':').pop()?.replace(/-/g, ' ') || allergen
+          ),
+          nutritionTags,
+          caloriesPer100g: numberOrUndefined(nutrients['energy-kcal_100g']),
+          proteinGPer100g: numberOrUndefined(nutrients.proteins_100g),
+          carbohydratesGPer100g: numberOrUndefined(nutrients.carbohydrates_100g),
+          fatGPer100g: numberOrUndefined(nutrients.fat_100g),
+          saturatedFatGPer100g: numberOrUndefined(nutrients['saturated-fat_100g']),
+          sugarsGPer100g: numberOrUndefined(nutrients.sugars_100g),
+          fiberGPer100g: numberOrUndefined(nutrients.fiber_100g),
+          sodiumMgPer100g: sodiumGrams === undefined ? undefined : Math.round(sodiumGrams * 1000),
+          nutriScore: product.nutriscore_grade
+            ? product.nutriscore_grade.toUpperCase()
+            : undefined,
+          imageUrl: product.image_front_small_url
+        },
+        query: trimmedQuery
       });
     }
   }
@@ -163,30 +178,33 @@ export async function searchFoodDatabasesWeb(query: string): Promise<ExternalFoo
       if ((calories ?? 0) >= 300) nutritionTags.push('Calorias elevadas');
 
       records.push({
-        source: 'USDA FoodData',
-        externalId: String(food.fdcId || food.description),
-        name: food.description,
-        brand: food.brandOwner || 'USDA',
-        ingredients: String(food.ingredients || '')
-          .split(/[,;]/)
-          .map((ingredient) => ingredient.trim())
-          .filter(Boolean)
-          .slice(0, 20),
-        nutritionTags,
-        caloriesPer100g: calories,
-        proteinGPer100g: findUsdaNutrient(food, 1003, 'protein'),
-        carbohydratesGPer100g: findUsdaNutrient(food, 1005, 'carbohydrate'),
-        fatGPer100g: findUsdaNutrient(food, 1004, 'total lipid'),
-        saturatedFatGPer100g: findUsdaNutrient(food, 1258, 'saturated'),
-        sugarsGPer100g: findUsdaNutrient(food, 2000, 'sugars'),
-        fiberGPer100g: findUsdaNutrient(food, 1079, 'fiber'),
-        sodiumMgPer100g: sodium
+        record: {
+          source: 'USDA FoodData',
+          externalId: String(food.fdcId || food.description),
+          name: food.description,
+          brand: food.brandOwner || 'USDA',
+          ingredients: String(food.ingredients || '')
+            .split(/[,;]/)
+            .map((ingredient) => ingredient.trim())
+            .filter(Boolean)
+            .slice(0, 20),
+          nutritionTags,
+          caloriesPer100g: calories,
+          proteinGPer100g: findUsdaNutrient(food, 1003, 'protein'),
+          carbohydratesGPer100g: findUsdaNutrient(food, 1005, 'carbohydrate'),
+          fatGPer100g: findUsdaNutrient(food, 1004, 'total lipid'),
+          saturatedFatGPer100g: findUsdaNutrient(food, 1258, 'saturated'),
+          sugarsGPer100g: findUsdaNutrient(food, 2000, 'sugars'),
+          fiberGPer100g: findUsdaNutrient(food, 1079, 'fiber'),
+          sodiumMgPer100g: sodium
+        },
+        query: usdaQuery
       });
     }
   }
 
   return records
-    .map((record) => ({ record, score: relevanceScore(trimmedQuery, record) }))
+    .map(({ record, query }) => ({ record, score: relevanceScore(query, record) }))
     .filter(({ score }) => score >= 8)
     .sort((a, b) => b.score - a.score)
     .map(({ record }) => record);
