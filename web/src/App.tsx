@@ -11,7 +11,6 @@ import {
   Trophy,
   User as UserIcon,
   Wallet,
-  X
 } from 'lucide-react';
 import type { User } from '@supabase/supabase-js';
 import { SEED_FEED_POSTS } from './data/seedFeed';
@@ -43,12 +42,10 @@ import {
 import {
   analyzeFoodImageWeb,
   chatNutritionWeb,
-  crossAnalyzeCommentWeb,
   findSimilarCommunityFoodPostsWeb
 } from './lib/cloudflareAi';
 import { searchFoodDatabasesWeb } from './lib/foodDatabases';
 import type {
-  AiCrossAnalysis,
   ChatMessage,
   CommentCategory,
   CommentReply,
@@ -116,7 +113,6 @@ export default function App() {
 
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [rewardEarned, setRewardEarned] = useState(false);
-  const [aiBanner, setAiBanner] = useState<AiCrossAnalysis | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [shutterFlash, setShutterFlash] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -125,6 +121,7 @@ export default function App() {
   const [showChatAiModal, setShowChatAiModal] = useState(false);
   const [showCreditsModal, setShowCreditsModal] = useState(false);
   const [chatFoodPostId, setChatFoodPostId] = useState<string | null>(null);
+  const [chatInitialTab, setChatInitialTab] = useState<'chat' | 'ingredients'>('chat');
   const [autoResearchOnChatOpen, setAutoResearchOnChatOpen] = useState(true);
   const [autoDownloadReportRequestId, setAutoDownloadReportRequestId] = useState(0);
   const [showAuthModal, setShowAuthModal] = useState(false);
@@ -138,7 +135,7 @@ export default function App() {
     {
       id: 'welcome_ai',
       isFromUser: false,
-      text: 'Olá! Envie perguntas ou fotos de alimentos pelo botão + e eu analiso ingredientes, possíveis causas e recomendações.',
+      text: 'Olá! Sou a Nutrita. Envie perguntas ou fotos de alimentos pelo botão + e eu analiso ingredientes, possíveis causas e recomendações.',
       timestampLabel: 'Agora',
       possibleCauses: [
         'Toque no ícone de IA em qualquer comentário ou na foto do post para análise imediata.',
@@ -173,20 +170,27 @@ export default function App() {
   const chatFoodPost = chatFoodPostId
     ? posts.find((post) => post.id === chatFoodPostId) || null
     : null;
-  const openFoodChatModal = (post: FoodPost = activePost, autoResearch = true) => {
+  const openFoodChatModal = (
+    post: FoodPost = activePost,
+    autoResearch = true,
+    initialTab: 'chat' | 'ingredients' = 'chat'
+  ) => {
     setChatFoodPostId(post.id);
+    setChatInitialTab(initialTab);
     setAutoResearchOnChatOpen(autoResearch);
     setAutoDownloadReportRequestId(0);
     setShowChatAiModal(true);
   };
   const openFoodReportModal = (post: FoodPost) => {
     setChatFoodPostId(post.id);
+    setChatInitialTab('chat');
     setAutoResearchOnChatOpen(true);
     setAutoDownloadReportRequestId((requestId) => requestId + 1);
     setShowChatAiModal(true);
   };
   const openGeneralChatModal = () => {
     setChatFoodPostId(null);
+    setChatInitialTab('chat');
     setAutoResearchOnChatOpen(true);
     setAutoDownloadReportRequestId(0);
     setShowChatAiModal(true);
@@ -739,21 +743,6 @@ export default function App() {
     const authorName = (user?.user_metadata?.display_name as string) || 'Você';
     const remoteId = await insertRemoteComment(post.id, authorName, category, text, user);
 
-    let aiResult: AiCrossAnalysis | null = null;
-    const creditResult = await consumeAiAction();
-    if (creditResult === 'ok') {
-      try {
-        aiResult = await crossAnalyzeCommentWeb(post.name, post.ingredients, text);
-        setAiBanner(aiResult);
-      } catch (err) {
-        setToast(
-          err instanceof Error ? `Comentário salvo, mas a análise falhou: ${err.message}` : 'Comentário salvo, mas a análise falhou.'
-        );
-      }
-    } else if (creditResult === 'insufficient') {
-      setToast('Comentário salvo gratuitamente; a análise com IA não foi executada por falta de créditos.');
-    }
-
     const newComment: FoodComment = {
       id: remoteId || `c_${Date.now()}`,
       foodId: post.id,
@@ -770,9 +759,7 @@ export default function App() {
       isMarkedDecisor: false,
       isCurrentUser: true,
       decisorAvatars: [],
-      replies: [],
-      aiScientificNote: aiResult?.scientificExplanation,
-      aiAccuracyPercent: aiResult?.accuracyPercent
+      replies: []
     };
 
     setPosts((prev) =>
@@ -1133,7 +1120,7 @@ export default function App() {
     } else if (!user) {
       setToast('Foto analisada. Entre na sua conta para compartilhar e encontrar posts da comunidade.');
     } else {
-      setToast(`Identificado por Cloudflare AI: ${vision.foodName}`);
+      setToast(`Identificado pela Nutrita: ${vision.foodName}`);
     }
   };
 
@@ -1287,7 +1274,7 @@ export default function App() {
         {
           id: `ai_err_${Date.now()}`,
           isFromUser: false,
-          text: err instanceof Error ? err.message : 'Erro ao consultar Cloudflare AI.',
+          text: err instanceof Error ? err.message : 'Erro ao consultar a Nutrita.',
           timestampLabel: timeNowHHmm()
         }
       ]);
@@ -1364,7 +1351,7 @@ export default function App() {
                     }}
                     className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs font-semibold hover:bg-gray-50"
                   >
-                    <Sparkles className="h-4 w-4 text-green-700" /> Chat com IA
+                    <Sparkles className="h-4 w-4 text-green-700" /> Chat com Nutrita
                   </button>
                   <button
                     onClick={() => {
@@ -1417,22 +1404,6 @@ export default function App() {
             </div>
           </div>
         </header>
-
-        {/* AI Scientific Notification Banner */}
-        {aiBanner && (
-          <div className="mx-3 mt-2 flex items-start gap-2 rounded-2xl border border-green-600 bg-green-50 p-3 text-xs">
-            <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-green-700" />
-            <div className="flex-1">
-              <p className="font-bold text-green-900">
-                Análise Científica IA · {aiBanner.accuracyPercent}% de precisão
-              </p>
-              <p className="mt-0.5 text-gray-800">{aiBanner.scientificExplanation}</p>
-            </div>
-            <button onClick={() => setAiBanner(null)}>
-              <X className="h-4 w-4 text-gray-600" />
-            </button>
-          </div>
-        )}
 
         {/* Toast / 30s Reward */}
         {toast && (
@@ -1599,6 +1570,7 @@ export default function App() {
           messages={chatMessages}
           isThinking={isChatThinking}
           foodPost={chatFoodPost}
+          initialTab={chatInitialTab}
           onAskFoodChat={askFoodChat}
           onLoadFoodData={loadFoodDataForPost}
           onRemoveFoodContext={() => setChatFoodPostId(null)}
@@ -1613,6 +1585,7 @@ export default function App() {
           onClose={() => {
             setShowChatAiModal(false);
             setChatFoodPostId(null);
+            setChatInitialTab('chat');
             setAutoDownloadReportRequestId(0);
           }}
         />
@@ -1658,6 +1631,7 @@ export default function App() {
           onOpenHistory={() => setShowListsModal(true)}
           onOpenProfile={() => setShowAuthModal(true)}
           onOpenFoodDb={() => setShowDbModal(true)}
+          onOpenNutritionChat={() => openFoodChatModal(activePost, true, 'ingredients')}
           onOpenChatAi={openGeneralChatModal}
           onClose={() => setShowScannerModal(false)}
         />
@@ -1682,7 +1656,7 @@ export default function App() {
               {composerState.alreadyAte ? 'Já comi este alimento' : 'Deixe seu comentário'}
             </h3>
             <p className="mt-1 text-xs text-gray-500">
-              Enviar o comentário é gratuito. A análise da IA usa {AI_ACTION_CREDIT_COST} créditos.
+              Seu comentário será publicado sem análise automática e sem custo de créditos.
             </p>
             <textarea
               rows={3}
@@ -1704,7 +1678,7 @@ export default function App() {
                 type="submit"
                 className="rounded-xl bg-green-700 px-4 py-2 text-xs font-bold text-white hover:bg-green-800"
               >
-                Enviar e analisar · {AI_ACTION_CREDIT_COST} créditos
+                Enviar comentário
               </button>
             </div>
           </form>

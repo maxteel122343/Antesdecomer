@@ -23,8 +23,9 @@ async function assertCloudflareResponse(response: Response, operation: string): 
     }
   }
 
+  const userDetail = detail.replace(/cloudflare/gi, 'Nutrita');
   throw new Error(
-    `${operation} HTTP ${response.status}${detail ? `: ${detail}` : ''}`
+    `${operation} HTTP ${response.status}${userDetail ? `: ${userDetail}` : ''}`
   );
 }
 
@@ -105,13 +106,13 @@ Hints: ${resnetHints.join(', ')}`;
     })
   });
 
-  await assertCloudflareResponse(visionResp, 'Cloudflare Vision');
+  await assertCloudflareResponse(visionResp, 'Nutrita Vision');
   const visionJson = await visionResp.json();
   const parsed = extractJson(visionJson?.result?.response || '');
 
   return {
     foodName: String(parsed?.food_name || resnetHints[0] || 'Alimento Escaneado'),
-    description: String(parsed?.description || 'Alimento analisado por Cloudflare Workers AI.'),
+    description: String(parsed?.description || 'Alimento analisado pela Nutrita.'),
     ingredients: Array.isArray(parsed?.ingredients) ? parsed.ingredients.map(String) : ['Ingredientes em análise'],
     nutritionTags: Array.isArray(parsed?.nutrition_tags) ? parsed.nutrition_tags.map(String) : ['Analisado por IA']
   };
@@ -140,7 +141,7 @@ export async function findSimilarCommunityFoodPostsWeb(
     body: JSON.stringify({ text: texts })
   });
 
-  await assertCloudflareResponse(response, 'Cloudflare Food Similarity');
+  await assertCloudflareResponse(response, 'Nutrita - busca de alimentos');
   const payload = (await response.json()) as { result?: { data?: number[][] } };
   const embeddings = payload.result?.data;
   if (
@@ -151,7 +152,7 @@ export async function findSimilarCommunityFoodPostsWeb(
         !Array.isArray(embedding) || embedding.some((value) => !Number.isFinite(value))
     )
   ) {
-    throw new Error('A Cloudflare não retornou embeddings válidos para comparar os alimentos.');
+    throw new Error('A Nutrita não retornou dados válidos para comparar os alimentos.');
   }
 
   return rankSimilarFoodPosts(post, eligibleCandidates, embeddings);
@@ -179,7 +180,7 @@ export async function crossAnalyzeCommentWeb(
     })
   });
 
-  await assertCloudflareResponse(resp, 'Cloudflare AI');
+  await assertCloudflareResponse(resp, 'Nutrita');
   const json = await resp.json();
   const raw = responseText(json?.result?.response);
   const parsed = extractJson(raw);
@@ -266,7 +267,7 @@ Responda em texto simples, com no máximo 3 frases curtas. Não use títulos com
     body: JSON.stringify({ messages, max_tokens: 480 })
   });
 
-  await assertCloudflareResponse(resp, 'Cloudflare Chat AI');
+  await assertCloudflareResponse(resp, 'Nutrita');
   const json = await resp.json();
   const raw = responseText(json?.result?.response);
   const parsed = extractJson(raw);

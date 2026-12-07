@@ -34,7 +34,7 @@ const conversationTabTitles: Record<ConversationTab, string> = {
 };
 const conversationTabPlaceholders: Record<ConversationTab, string> = {
   composition: 'Pergunte sobre a composição...',
-  ingredients: 'Pergunte sobre ingredientes ou preparo...',
+  ingredients: 'Pergunte sobre nutrição, ingredientes ou preparo...',
   diseases: 'Pergunte sobre alergias e condições...',
   data: 'Pergunte sobre os dados e a fonte...'
 };
@@ -57,6 +57,7 @@ interface ChatAiModalProps {
   ) => Promise<ChatMessage>;
   onLoadFoodData: (post: FoodPost, retry?: boolean) => Promise<ExternalFoodRecord[] | null>;
   onRemoveFoodContext: () => void;
+  initialTab?: FoodInfoTab;
   autoResearchOnOpen?: boolean;
   autoDownloadReportRequestId?: number;
   onNavigateTab: (tab: 'feed' | 'explore' | 'meals' | 'profile') => void;
@@ -71,6 +72,7 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
   onAskFoodChat,
   onLoadFoodData,
   onRemoveFoodContext,
+  initialTab = 'chat',
   autoResearchOnOpen = true,
   autoDownloadReportRequestId = 0,
   onNavigateTab,
@@ -142,7 +144,7 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
       composition:
         'Na aba Composição, descreva objetivamente apenas os componentes conhecidos e o que a fonte confirma. Em até 3 frases; não repita a lista de ingredientes nem crie uma introdução genérica.',
       ingredients:
-        'Na aba Ingredientes, responda somente sobre ingredientes ou preparo. Separe claramente o que foi informado do que não pode ser confirmado. Não invente receita nem repita a composição; seja breve.',
+        'Na aba Ingredientes, responda primeiro se este alimento parece nutritivo e explique brevemente usando apenas os ingredientes e valores nutricionais informados. Considere que a avaliação depende da porção e do preparo; não classifique como saudável sem dados suficientes. Diferencie ingredientes conhecidos de valores nutricionais verificados. Se não for possível concluir, diga objetivamente quais dados faltam. Não invente valores nem repita a composição.',
       diseases:
         'Na aba Doenças, indique apenas alergias, intolerâncias ou condições com relação direta e bem estabelecida aos ingredientes fornecidos. Para cada risco, diga qual ingrediente o justifica e inclua a ressalva necessária sobre o rótulo. Não especule sobre contaminação cruzada, lactose, sulfitos ou outras condições sem evidência. Se não houver base suficiente, diga isso objetivamente em uma frase. Não repita a introdução nem a lista completa de ingredientes.'
     };
@@ -291,7 +293,7 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
     }
     if (initializedFoodPostId.current === foodPost.id) return;
     initializedFoodPostId.current = foodPost.id;
-    setActiveTab('chat');
+    setActiveTab(initialTab);
     setResearchResults({});
     setResearchLoading({});
     setResearchErrors({});
@@ -303,8 +305,12 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
     setReportError(null);
     setFoodContextRemoved(false);
     if (!autoResearchOnOpen) return;
-    void runFoodResearch('composition', foodPost);
-  }, [foodPost?.id, autoResearchOnOpen]);
+    const researchTab: ResearchTab =
+      initialTab === 'ingredients' || initialTab === 'diseases' || initialTab === 'composition'
+        ? initialTab
+        : 'composition';
+    void runFoodResearch(researchTab, foodPost);
+  }, [foodPost?.id, autoResearchOnOpen, initialTab]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
@@ -376,7 +382,7 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
 
         {researchLoading[tab] && (
           <p className="rounded-xl bg-green-50 p-3 text-xs text-green-800">
-            Consultando Cloudflare AI primeiro...
+            Consultando a Nutrita...
           </p>
         )}
 
@@ -422,7 +428,7 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
           <article className="rounded-xl border border-gray-200 bg-white p-3.5">
             <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-green-800">
               <Sparkles className="h-4 w-4" />
-              Resultado da Cloudflare AI
+              Resultado da Nutrita
             </div>
             <p className="whitespace-pre-wrap text-xs leading-relaxed text-gray-800">{result.text}</p>
             {tab === 'diseases' && result.possibleCauses?.length ? (

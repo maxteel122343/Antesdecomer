@@ -189,9 +189,18 @@ export const ScannerModal: React.FC<{
   onOpenHistory: () => void;
   onOpenProfile: () => void;
   onOpenFoodDb: () => void;
+  onOpenNutritionChat: () => void;
   onOpenChatAi: () => void;
   onClose: () => void;
-}> = ({ onFileSelected, onOpenHistory, onOpenProfile, onOpenFoodDb, onOpenChatAi, onClose }) => {
+}> = ({
+  onFileSelected,
+  onOpenHistory,
+  onOpenProfile,
+  onOpenFoodDb,
+  onOpenNutritionChat,
+  onOpenChatAi,
+  onClose
+}) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraErr, setCameraErr] = useState<string | null>(null);
@@ -289,7 +298,7 @@ export const ScannerModal: React.FC<{
                 <span>{cameraReady ? 'Câmera pronta ao vivo' : 'Modo foto/galeria'}</span>
               </div>
               <span className="rounded-full bg-green-700 px-2.5 py-0.5 text-[11px] font-bold">
-                Cloudflare IA · 5 créditos
+                Nutrita · 5 créditos
               </span>
             </div>
 
@@ -345,7 +354,7 @@ export const ScannerModal: React.FC<{
             <button
               onClick={() => {
                 onClose();
-                onOpenFoodDb();
+                onOpenNutritionChat();
               }}
               className="flex flex-col items-center gap-1"
             >
