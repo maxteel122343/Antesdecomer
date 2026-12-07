@@ -200,7 +200,7 @@ export async function fetchRemoteFoodPosts(limit = 15): Promise<FoodPost[]> {
     authorId: row.user_id ?? undefined,
     authorAvatarUrl: row.author_avatar_url ?? undefined,
     postedTimeAgo: 'recente',
-    imageUrl: row.image_url || '/images/burger.jpg',
+    imageUrl: row.image_url || '',
     nutritionTags: row.nutrition_tags || [],
     ingredients: row.detected_ingredients || [],
     caloriesKcal: row.calories_kcal ?? undefined,
@@ -214,7 +214,7 @@ export async function fetchRemoteFoodPosts(limit = 15): Promise<FoodPost[]> {
       {
         id: `sim_${row.id}`,
         label: row.detected_name,
-        imageUrl: row.image_url || '/images/burger.jpg',
+        imageUrl: row.image_url || '',
         isSelected: true
       }
     ],

@@ -95,6 +95,7 @@ export default function App() {
   const [isGeneratingPix, setIsGeneratingPix] = useState(false);
   const [isCheckingPixStatus, setIsCheckingPixStatus] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [paymentHistoryError, setPaymentHistoryError] = useState<string | null>(null);
   const pixCheckInFlightRef = useRef(false);
   const [personalLists, setPersonalLists] = useState<PersonalListItem[]>(() => {
     try {
@@ -299,6 +300,7 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     setPaymentError(null);
+    setPaymentHistoryError(null);
     setPixPayment(null);
     if (!user) {
       const stored = localStorage.getItem('ea_guest_credits');
@@ -310,16 +312,25 @@ export default function App() {
       };
     }
 
-    void Promise.all([fetchProfileCredits(user.id), fetchTransactionsWeb(user.id)])
-      .then(([balance, history]) => {
+    void Promise.allSettled([fetchProfileCredits(user.id), fetchTransactionsWeb(user.id)])
+      .then(([balanceResult, historyResult]) => {
         if (cancelled) return;
-        setCredits(balance);
-        setTransactions(history);
-      })
-      .catch((error) => {
-        if (!cancelled) {
+        if (balanceResult.status === 'fulfilled') {
+          setCredits(balanceResult.value);
+        } else {
           setPaymentError(
-            error instanceof Error ? error.message : 'Não foi possível carregar o saldo de créditos.'
+            balanceResult.reason instanceof Error
+              ? balanceResult.reason.message
+              : 'Não foi possível carregar o saldo de créditos.'
+          );
+        }
+        if (historyResult.status === 'fulfilled') {
+          setTransactions(historyResult.value);
+        } else {
+          setPaymentHistoryError(
+            historyResult.reason instanceof Error
+              ? historyResult.reason.message
+              : 'Não foi possível carregar o histórico de pagamentos.'
           );
         }
       });
@@ -337,14 +348,21 @@ export default function App() {
 
     try {
       const result = await consumeAiCreditsWeb(user);
-      setCredits(result.remaining);
-      if (!result.ok) {
-        setPaymentError(null);
-        setShowCreditsModal(true);
-        setToast(`Esta análise usa ${AI_ACTION_CREDIT_COST} créditos. Adicione créditos para continuar.`);
-        return 'insufficient';
+      if (result.ok) {
+        setCredits(result.remaining);
+        return 'ok';
       }
-      return 'ok';
+
+      const freshBalance = user ? await fetchProfileCredits(user.id) : result.remaining;
+      setCredits(freshBalance);
+      if (freshBalance >= AI_ACTION_CREDIT_COST) {
+        setToast('Seu saldo é suficiente, mas não foi possível confirmar o débito. Tente novamente.');
+        return 'error';
+      }
+      setPaymentError(null);
+      setShowCreditsModal(true);
+      setToast(`Esta análise usa ${AI_ACTION_CREDIT_COST} créditos. Adicione créditos para continuar.`);
+      return 'insufficient';
     } catch (error) {
       setToast(
         error instanceof Error
@@ -367,7 +385,14 @@ export default function App() {
     try {
       const payment = await createPixPaymentWeb(packageId);
       setPixPayment(payment);
-      setTransactions(await fetchTransactionsWeb(user.id));
+      try {
+        setTransactions(await fetchTransactionsWeb(user.id));
+        setPaymentHistoryError(null);
+      } catch (error) {
+        setPaymentHistoryError(
+          error instanceof Error ? error.message : 'Não foi possível carregar o histórico de pagamentos.'
+        );
+      }
     } catch (error) {
       setPaymentError(
         error instanceof Error ? error.message : 'Não foi possível gerar o pagamento PIX.'
@@ -394,7 +419,14 @@ export default function App() {
         if (!quiet) setToast('Pagamento confirmado. Seus créditos já estão disponíveis.');
       }
       if (['approved', 'rejected', 'cancelled', 'expired'].includes(result.status)) {
-        setTransactions(await fetchTransactionsWeb(user.id));
+        try {
+          setTransactions(await fetchTransactionsWeb(user.id));
+          setPaymentHistoryError(null);
+        } catch (error) {
+          setPaymentHistoryError(
+            error instanceof Error ? error.message : 'Não foi possível carregar o histórico de pagamentos.'
+          );
+        }
       }
       setPaymentError(null);
     } catch (error) {
@@ -452,6 +484,7 @@ export default function App() {
   useEffect(() => {
     if (!showCreditsModal) return;
     let cancelled = false;
+    setPaymentHistoryError(null);
     void fetchCreditPackagesWeb()
       .then((packages) => {
         if (!cancelled) setCreditPackages(packages);
@@ -466,11 +499,14 @@ export default function App() {
     if (user) {
       void fetchTransactionsWeb(user.id)
         .then((history) => {
-          if (!cancelled) setTransactions(history);
+          if (!cancelled) {
+            setTransactions(history);
+            setPaymentHistoryError(null);
+          }
         })
         .catch((error) => {
           if (!cancelled) {
-            setPaymentError(
+            setPaymentHistoryError(
               error instanceof Error ? error.message : 'Não foi possível carregar o histórico de pagamentos.'
             );
           }
@@ -994,7 +1030,14 @@ export default function App() {
     if (!replyTarget || !replyDraft.trim()) return;
     setReplySubmissionError(null);
     const authorName = (user?.user_metadata?.display_name as string) || 'Você';
-    const text = replyDraft.trim();
+    const isPersistedComment = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      replyTarget.id
+    );
+    const draftText = replyDraft.trim();
+    const text =
+      isPersistedComment || draftText.toLowerCase().startsWith(`@${replyTarget.authorName.toLowerCase()}`)
+        ? draftText
+        : `@${replyTarget.authorName}: ${draftText}`;
     try {
       const replyId = await insertRemoteComment(
         replyTarget.foodId,
@@ -1002,7 +1045,7 @@ export default function App() {
         replyTarget.category,
         text,
         user,
-        replyTarget.id
+        isPersistedComment ? replyTarget.id : undefined
       );
 
       setPosts((prev) =>
@@ -1303,55 +1346,58 @@ export default function App() {
     setTimeout(() => setShutterFlash(false), 260);
     const localUrl = URL.createObjectURL(file);
 
-    let vision: Awaited<ReturnType<typeof analyzeFoodImageWeb>>;
+    let vision: Awaited<ReturnType<typeof analyzeFoodImageWeb>> | null = null;
+    let analysisError: string | null = null;
     try {
       vision = await analyzeFoodImageWeb(file);
     } catch (err) {
-      URL.revokeObjectURL(localUrl);
-      setToast(err instanceof Error ? err.message : 'Não foi possível analisar a foto.');
-      return;
+      analysisError = err instanceof Error ? err.message : 'Não foi possível analisar a foto.';
     }
 
     let uploadedUrl = localUrl;
-    let publicationError: string | null = null;
+    let imageUploadError: string | null = null;
     if (user) {
       try {
         uploadedUrl = await uploadFoodScanImage(file);
       } catch (error) {
-        publicationError =
+        imageUploadError =
           error instanceof Error ? error.message : 'Não foi possível enviar a imagem para a comunidade.';
       }
     }
 
     const authorName = (user?.user_metadata?.display_name as string) || 'Você';
     const newPost: FoodPost = {
-      id: `scan_${Date.now()}`,
-      name: vision.foodName,
-      description: vision.description,
+      id: `scan_${crypto.randomUUID()}`,
+      name: vision?.foodName || 'Foto enviada',
+      description: vision?.description || 'Foto enviada; a análise do alimento não foi concluída.',
       authorName,
       authorHandle: `@${authorName.toLowerCase().replace(/\s+/g, '.')}`,
       authorId: user?.id,
       authorAvatarUrl: user?.user_metadata?.avatar_url as string | undefined,
       postedTimeAgo: 'agora',
       imageUrl: uploadedUrl,
-      nutritionTags: vision.nutritionTags,
-      ingredients: vision.ingredients,
+      nutritionTags: vision?.nutritionTags || [],
+      ingredients: vision?.ingredients || [],
       likesCount: 0,
       isLiked: false,
       totalCommentsCount: 0,
-      similarPhotos: [
-        { id: `sim_${Date.now()}`, label: vision.foodName, imageUrl: uploadedUrl, isSelected: true }
-      ],
+      similarPhotos: uploadedUrl
+        ? [{ id: `sim_${crypto.randomUUID()}`, label: vision?.foodName || 'Foto enviada', imageUrl: uploadedUrl, isSelected: true }]
+        : [],
       comments: []
     };
 
     let isCommunityPost = false;
-    if (user && uploadedUrl !== localUrl) {
+    let postSaveError: string | null = null;
+    if (user) {
       try {
-        await saveFoodScanPost(newPost, user);
+        await saveFoodScanPost(
+          { ...newPost, imageUrl: uploadedUrl === localUrl ? '' : uploadedUrl },
+          user
+        );
         isCommunityPost = true;
       } catch (error) {
-        publicationError =
+        postSaveError =
           error instanceof Error
             ? error.message
             : 'Não foi possível salvar o post na comunidade.';
@@ -1364,44 +1410,100 @@ export default function App() {
     setActiveIndex(0);
     scrollToPost(0);
     if (isCommunityPost) {
-      void loadSimilarCommunityPhotos(newPost);
-      setToast(`Identificado: ${vision.foodName}. Buscando posts parecidos da comunidade.`);
-    } else if (publicationError) {
-      setToast(`Foto analisada, mas não foi publicada: ${publicationError}`);
+      if (uploadedUrl !== localUrl) void loadSimilarCommunityPhotos(newPost);
+      if (analysisError || imageUploadError) {
+        const warnings = [analysisError, imageUploadError].filter(Boolean).join(' ');
+        setToast(`Post salvo${imageUploadError ? ' sem a foto na nuvem' : ''}. ${warnings}`);
+      } else {
+        setToast(`Identificado: ${newPost.name}. Buscando posts parecidos da comunidade.`);
+      }
+    } else if (postSaveError) {
+      setToast(`Foto exibida nesta sessão, mas não foi salva na comunidade: ${postSaveError}`);
     } else if (!user) {
-      setToast('Foto analisada. Entre na sua conta para compartilhar e encontrar posts da comunidade.');
+      setToast(
+        analysisError
+          ? `Foto exibida nesta sessão; análise não concluída: ${analysisError}`
+          : 'Foto analisada. Entre na sua conta para compartilhar e encontrar posts da comunidade.'
+      );
     } else {
       setToast('Foto analisada, mas não foi possível confirmar a publicação na comunidade.');
     }
   };
 
-  const handleSelectExternal = (rec: ExternalFoodRecord) => {
+  const handleSelectExternal = async (rec: ExternalFoodRecord, imageFile?: File) => {
+    const localImageUrl = imageFile ? URL.createObjectURL(imageFile) : '';
+    let imageUrl = localImageUrl || rec.imageUrl || '';
+    let imageUploadError: string | null = null;
+    if (imageFile && user) {
+      try {
+        imageUrl = await uploadFoodScanImage(imageFile);
+      } catch (error) {
+        imageUploadError =
+          error instanceof Error ? error.message : 'Não foi possível enviar a foto para a comunidade.';
+        imageUrl = localImageUrl || rec.imageUrl || '';
+      }
+    }
+
+    const authorName = (user?.user_metadata?.display_name as string) || 'Você';
     const newPost: FoodPost = {
-      id: `ext_${rec.externalId}`,
+      id: `api_${crypto.randomUUID()}`,
       name: rec.name,
       description: `${rec.brand} · ${rec.source}`,
-      authorName: rec.source,
-      authorHandle: `@${rec.source.toLowerCase().replace(/\s+/g, '')}`,
+      authorName,
+      authorHandle: `@${authorName.toLowerCase().replace(/\s+/g, '.')}`,
+      authorId: user?.id,
+      authorAvatarUrl: user?.user_metadata?.avatar_url as string | undefined,
       postedTimeAgo: 'agora',
-      imageUrl: rec.imageUrl || '/images/bowl.jpg',
-      nutritionTags: rec.nutritionTags.length ? rec.nutritionTags : [rec.source],
+      imageUrl,
+      nutritionTags: [...new Set([rec.source, ...rec.nutritionTags])],
       ingredients: rec.ingredients.length ? rec.ingredients : ['Consulte o rótulo'],
       caloriesKcal: rec.caloriesPer100g,
       sodiumMg: rec.sodiumMgPer100g,
-      likesCount: 12,
+      likesCount: 0,
       isLiked: false,
-      totalCommentsCount: 4,
-      similarPhotos: [
-        { id: `ext_s_${rec.externalId}`, label: rec.name, imageUrl: rec.imageUrl || '/images/bowl.jpg', isSelected: true }
-      ],
+      totalCommentsCount: 0,
+      similarPhotos: imageUrl
+        ? [{ id: `ext_s_${crypto.randomUUID()}`, label: rec.name, imageUrl, isSelected: true }]
+        : [],
       comments: [],
       foodDataMatches: [rec],
       foodDataStatus: 'loaded'
     };
+
+    let isCommunityPost = false;
+    let postSaveError: string | null = null;
+    if (user) {
+      try {
+        const persistentImageUrl = imageUploadError
+          ? rec.imageUrl || ''
+          : imageUrl === localImageUrl
+            ? ''
+            : imageUrl;
+        await saveFoodScanPost(
+          { ...newPost, imageUrl: persistentImageUrl },
+          user
+        );
+        isCommunityPost = true;
+      } catch (error) {
+        postSaveError =
+          error instanceof Error ? error.message : 'Não foi possível salvar o post na comunidade.';
+      }
+    }
+    newPost.isCommunityPost = isCommunityPost;
     setPosts((prev) => [newPost, ...prev]);
     setActiveIndex(0);
     scrollToPost(0);
-    setToast(`Carregado de ${rec.source}: ${rec.name}`);
+    if (isCommunityPost) {
+      setToast(
+        imageUploadError
+          ? `Post de ${rec.name} salvo sem a foto enviada: ${imageUploadError}`
+          : `Post de ${rec.name} salvo na comunidade.`
+      );
+    } else if (postSaveError) {
+      setToast(`Post exibido nesta sessão, mas não foi salvo: ${postSaveError}`);
+    } else {
+      setToast('Post exibido nesta sessão. Entre na sua conta para salvá-lo permanentemente.');
+    }
   };
 
   const timeNowHHmm = () =>
@@ -1903,11 +2005,13 @@ export default function App() {
           isGeneratingPix={isGeneratingPix}
           isCheckingStatus={isCheckingPixStatus}
           errorMessage={paymentError}
+          historyError={paymentHistoryError}
           onGeneratePix={handleGeneratePix}
           onCheckStatus={(transactionId) => void handleCheckPixStatus(transactionId)}
           onClearPixPayment={() => {
             setPixPayment(null);
             setPaymentError(null);
+            setPaymentHistoryError(null);
           }}
           onOpenAuth={() => {
             setShowCreditsModal(false);

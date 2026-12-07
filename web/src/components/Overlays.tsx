@@ -530,7 +530,7 @@ export const PersonalListsModal: React.FC<{
 };
 
 export const FoodDbSearchModal: React.FC<{
-  onSelectRecord: (rec: ExternalFoodRecord) => void;
+  onSelectRecord: (rec: ExternalFoodRecord, imageFile?: File) => void | Promise<void>;
   onClose: () => void;
 }> = ({ onSelectRecord, onClose }) => {
   const [query, setQuery] = useState('cheeseburger');
@@ -538,6 +538,22 @@ export const FoodDbSearchModal: React.FC<{
   const [results, setResults] = useState<ExternalFoodRecord[]>([]);
   const [sourceFilter, setSourceFilter] = useState<'all' | ExternalFoodRecord['source']>('all');
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [postImage, setPostImage] = useState<File | null>(null);
+  const [postImagePreview, setPostImagePreview] = useState<string | null>(null);
+  const postImagePreviewRef = useRef<string | null>(null);
+
+  useEffect(() => () => {
+    if (postImagePreviewRef.current) URL.revokeObjectURL(postImagePreviewRef.current);
+  }, []);
+
+  const handlePostImageChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0] || null;
+    event.target.value = '';
+    if (postImagePreviewRef.current) URL.revokeObjectURL(postImagePreviewRef.current);
+    postImagePreviewRef.current = file ? URL.createObjectURL(file) : null;
+    setPostImage(file);
+    setPostImagePreview(postImagePreviewRef.current);
+  };
 
   const runSearch = async (q: string, source = sourceFilter) => {
     setLoading(true);
@@ -614,6 +630,26 @@ export const FoodDbSearchModal: React.FC<{
               <option value="USDA FoodData">USDA FoodData</option>
             </select>
           </label>
+          <div className="flex items-center gap-3 rounded-xl border border-dashed border-gray-300 p-2.5">
+            {postImagePreview && (
+              <img src={postImagePreview} alt="Prévia da foto do post" className="h-12 w-12 rounded-lg object-cover" />
+            )}
+            <div className="min-w-0 flex-1">
+              <label htmlFor="food-api-post-image" className="cursor-pointer text-xs font-bold text-green-800">
+                {postImage ? 'Trocar foto do post' : 'Adicionar foto ao post (opcional)'}
+              </label>
+              <p className="mt-0.5 text-[10px] text-gray-500">
+                A foto escolhida substitui a imagem da API; sem foto, mostramos apenas o nome do alimento.
+              </p>
+            </div>
+            <input
+              id="food-api-post-image"
+              type="file"
+              accept="image/*"
+              className="sr-only"
+              onChange={handlePostImageChange}
+            />
+          </div>
         </form>
 
         <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
@@ -627,21 +663,28 @@ export const FoodDbSearchModal: React.FC<{
               <button
                 key={`${r.source}_${r.externalId}`}
                 onClick={() => {
-                  onSelectRecord(r);
+                  void onSelectRecord(r, postImage || undefined);
                   onClose();
                 }}
                 className="w-full rounded-xl border border-gray-200 p-3 text-left hover:bg-gray-50"
               >
-                <div className="flex items-center justify-between">
-                  <span className="rounded-full bg-green-50 px-2 py-0.5 text-[10px] font-bold text-green-800">
-                    {r.source}
-                  </span>
-                  {r.nutriScore && <span className="text-[11px] font-bold text-green-700">Nutri-Score {r.nutriScore}</span>}
+                <div className="flex items-center gap-3">
+                  {r.imageUrl && (
+                    <img src={r.imageUrl} alt="" className="h-14 w-14 shrink-0 rounded-lg object-cover" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="rounded-full bg-green-50 px-2 py-0.5 text-[10px] font-bold text-green-800">
+                        {r.source}
+                      </span>
+                      {r.nutriScore && <span className="text-[11px] font-bold text-green-700">Nutri-Score {r.nutriScore}</span>}
+                    </div>
+                    <p className="mt-1 text-sm font-bold text-gray-900">{r.name}</p>
+                    <p className="text-xs text-gray-500">
+                      {r.brand} · {r.caloriesPer100g ?? '-'} kcal/100g · Sódio {r.sodiumMgPer100g ?? '-'} mg
+                    </p>
+                  </div>
                 </div>
-                <p className="mt-1 text-sm font-bold text-gray-900">{r.name}</p>
-                <p className="text-xs text-gray-500">
-                  {r.brand} · {r.caloriesPer100g ?? '-'} kcal/100g · Sódio {r.sodiumMgPer100g ?? '-'} mg
-                </p>
               </button>
             ))}
         </div>

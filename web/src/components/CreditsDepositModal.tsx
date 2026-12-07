@@ -23,6 +23,7 @@ interface CreditsDepositModalProps {
   isGeneratingPix: boolean;
   isCheckingStatus: boolean;
   errorMessage: string | null;
+  historyError: string | null;
   onGeneratePix: (packageId: string) => void;
   onCheckStatus: (transactionId: string) => void;
   onClearPixPayment: () => void;
@@ -50,6 +51,7 @@ export const CreditsDepositModal: React.FC<CreditsDepositModalProps> = ({
   isGeneratingPix,
   isCheckingStatus,
   errorMessage,
+  historyError,
   onGeneratePix,
   onCheckStatus,
   onClearPixPayment,
@@ -326,9 +328,14 @@ export const CreditsDepositModal: React.FC<CreditsDepositModalProps> = ({
             </>
           )}
 
-          {user && transactions.length > 0 && (
+          {user && (transactions.length > 0 || historyError) && (
             <section className="space-y-2 border-t border-gray-100 pt-3">
               <h3 className="text-xs font-bold text-gray-800">Pagamentos recentes</h3>
+              {historyError && (
+                <p role="status" className="rounded-lg bg-amber-50 p-2 text-[11px] text-amber-900">
+                  Histórico temporariamente indisponível: {historyError}
+                </p>
+              )}
               {transactions.slice(0, 3).map((transaction) => (
                 <div key={transaction.id} className="flex items-center justify-between text-xs text-gray-600">
                   <span>{formatPrice(transaction.amount)} · {transaction.credits} créditos</span>

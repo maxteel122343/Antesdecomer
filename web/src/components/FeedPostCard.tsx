@@ -572,6 +572,12 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
           </button>
         </div>
 
+        {!isProductSummaryVisible && (
+          <h2 className="mt-2 font-display text-base font-bold leading-tight text-gray-900">
+            {post.name}
+          </h2>
+        )}
+
         {/* Nutritional Tags */}
         <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
           {post.nutritionTags.map((tag) => (
@@ -662,34 +668,36 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
               </span>
             </div>
 
-            <div
-              className={`relative mt-2 overflow-hidden rounded-xl bg-gray-100 transition-all ${
-                isPhotoExpanded ? 'h-[190px]' : 'h-[125px]'
-              }`}
-            >
-              <img src={post.imageUrl} alt={post.name} className="h-full w-full object-cover" />
-              <div className="absolute top-2 left-2 flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => onAnalyzePostImage(post)}
-                  className="flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-1 text-[10px] font-bold text-white"
-                  aria-label="Analisar imagem com IA"
-                  title="Descrever e analisar esta imagem · usa 5 créditos"
-                >
-                  <Sparkles className="h-3 w-3 text-green-300" />
-                  Analisar imagem
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onGenerateFoodReport(post)}
-                  className="flex h-7 w-7 items-center justify-center rounded-full border border-white/40 bg-black/65 text-white hover:bg-black/80"
-                  aria-label="Gerar relatório completo do alimento"
-                  title="Gerar relatório completo"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                </button>
+            {post.imageUrl && (
+              <div
+                className={`relative mt-2 overflow-hidden rounded-xl bg-gray-100 transition-all ${
+                  isPhotoExpanded ? 'h-[190px]' : 'h-[125px]'
+                }`}
+              >
+                <img src={post.imageUrl} alt={post.name} className="h-full w-full object-cover" />
+                <div className="absolute top-2 left-2 flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onAnalyzePostImage(post)}
+                    className="flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-1 text-[10px] font-bold text-white"
+                    aria-label="Analisar imagem com IA"
+                    title="Descrever e analisar esta imagem · usa 5 créditos"
+                  >
+                    <Sparkles className="h-3 w-3 text-green-300" />
+                    Analisar imagem
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onGenerateFoodReport(post)}
+                    className="flex h-7 w-7 items-center justify-center rounded-full border border-white/40 bg-black/65 text-white hover:bg-black/80"
+                    aria-label="Gerar relatório completo do alimento"
+                    title="Gerar relatório completo"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="mt-2 space-y-1.5">
               {post.ingredients.slice(0, 3).map((ingredient) => (
@@ -740,63 +748,65 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
         /* Inline Food Photo + Comment Panel */
         <div className="relative mt-2 flex flex-wrap items-start gap-y-2">
           {/* Left Food Photo */}
-          <div
-            className={`relative order-1 mt-3 overflow-hidden rounded-2xl bg-gray-100 shadow-sm transition-all duration-200 ${
-              isVerticalLayout
-                ? `w-full ${isPhotoExpanded ? 'h-[230px]' : 'h-[160px]'}`
-                : `w-[36%] ${isPhotoExpanded ? 'h-[304px]' : 'h-[205px]'}`
-            }`}
-          >
-            <img src={post.imageUrl} alt={post.name} className="h-full w-full object-cover" />
-            <div className="absolute top-2 left-2 flex items-center gap-1">
+          {post.imageUrl && (
+            <div
+              className={`relative order-1 mt-3 overflow-hidden rounded-2xl bg-gray-100 shadow-sm transition-all duration-200 ${
+                isVerticalLayout
+                  ? `w-full ${isPhotoExpanded ? 'h-[230px]' : 'h-[160px]'}`
+                  : `w-[36%] ${isPhotoExpanded ? 'h-[304px]' : 'h-[205px]'}`
+              }`}
+            >
+              <img src={post.imageUrl} alt={post.name} className="h-full w-full object-cover" />
+              <div className="absolute top-2 left-2 flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onAnalyzePostImage(post)}
+                  className="flex items-center gap-1 rounded-full border border-white/40 bg-black/65 px-2.5 py-1 text-[10px] font-bold text-white backdrop-blur-xs hover:bg-black/80"
+                  aria-label="Analisar imagem com IA"
+                  title="Descrever e analisar esta imagem"
+                >
+                  <Sparkles className="h-3 w-3 text-green-300" />
+                  Analisar imagem
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onGenerateFoodReport(post)}
+                  className="flex h-7 w-7 items-center justify-center rounded-full border border-white/50 bg-black/65 text-white hover:bg-black/80"
+                  aria-label="Gerar relatório completo do alimento"
+                  title="Gerar relatório completo"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                </button>
+              </div>
               <button
                 type="button"
-                onClick={() => onAnalyzePostImage(post)}
-                className="flex items-center gap-1 rounded-full border border-white/40 bg-black/65 px-2.5 py-1 text-[10px] font-bold text-white backdrop-blur-xs hover:bg-black/80"
-                aria-label="Analisar imagem com IA"
-                title="Descrever e analisar esta imagem"
+                onClick={() => setIsVerticalLayout((vertical) => !vertical)}
+                className="absolute top-2 right-10 flex h-7 w-7 items-center justify-center rounded-full border border-white/50 bg-black/65 text-white hover:bg-black/80"
+                aria-label={isVerticalLayout ? 'Usar layout horizontal' : 'Usar layout vertical'}
+                title={isVerticalLayout ? 'Layout horizontal' : 'Layout vertical'}
               >
-                <Sparkles className="h-3 w-3 text-green-300" />
-                Analisar imagem
+                {isVerticalLayout ? <PanelRight className="h-3.5 w-3.5" /> : <PanelTop className="h-3.5 w-3.5" />}
               </button>
               <button
                 type="button"
-                onClick={() => onGenerateFoodReport(post)}
-                className="flex h-7 w-7 items-center justify-center rounded-full border border-white/50 bg-black/65 text-white hover:bg-black/80"
-                aria-label="Gerar relatório completo do alimento"
-                title="Gerar relatório completo"
+                onClick={() => setIsProductSummaryVisible(true)}
+                className="absolute top-2 right-[72px] flex h-7 w-7 items-center justify-center rounded-full border border-white/50 bg-black/65 text-white hover:bg-black/80"
+                aria-label="Mostrar resumo do produto"
+                title="Resumo do produto"
               >
-                <Download className="h-3.5 w-3.5" />
+                <Info className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsPhotoExpanded((expanded) => !expanded)}
+                className="absolute top-2 right-2 flex h-7 w-7 items-center justify-center rounded-full border border-white/50 bg-black/65 text-white hover:bg-black/80"
+                aria-label={isPhotoExpanded ? 'Recolher foto' : 'Expandir foto'}
+                title={isPhotoExpanded ? 'Recolher foto' : 'Expandir foto'}
+              >
+                {isPhotoExpanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
               </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setIsVerticalLayout((vertical) => !vertical)}
-              className="absolute top-2 right-10 flex h-7 w-7 items-center justify-center rounded-full border border-white/50 bg-black/65 text-white hover:bg-black/80"
-              aria-label={isVerticalLayout ? 'Usar layout horizontal' : 'Usar layout vertical'}
-              title={isVerticalLayout ? 'Layout horizontal' : 'Layout vertical'}
-            >
-              {isVerticalLayout ? <PanelRight className="h-3.5 w-3.5" /> : <PanelTop className="h-3.5 w-3.5" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsProductSummaryVisible(true)}
-              className="absolute top-2 right-[72px] flex h-7 w-7 items-center justify-center rounded-full border border-white/50 bg-black/65 text-white hover:bg-black/80"
-              aria-label="Mostrar resumo do produto"
-              title="Resumo do produto"
-            >
-              <Info className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsPhotoExpanded((expanded) => !expanded)}
-              className="absolute top-2 right-2 flex h-7 w-7 items-center justify-center rounded-full border border-white/50 bg-black/65 text-white hover:bg-black/80"
-              aria-label={isPhotoExpanded ? 'Recolher foto' : 'Expandir foto'}
-              title={isPhotoExpanded ? 'Recolher foto' : 'Expandir foto'}
-            >
-              {isPhotoExpanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-            </button>
-          </div>
+          )}
 
           <div
             className={`order-2 w-full rounded-2xl border border-gray-200 bg-white p-3 shadow-sm ${
