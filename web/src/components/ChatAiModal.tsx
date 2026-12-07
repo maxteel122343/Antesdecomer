@@ -123,6 +123,36 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
   const formatNutrient = (value: number | undefined, unit: string) =>
     value === undefined || !Number.isFinite(value) ? 'Não informado' : `${Number(value.toFixed(1))} ${unit}`;
 
+  const buildApiFallbackSummary = (tab: ConversationTab, record: ExternalFoodRecord) => {
+    const ingredients = record.ingredients.length
+      ? record.ingredients.join(', ')
+      : 'não informados no cadastro';
+    const nutrition = [
+      `energia ${formatNutrient(record.caloriesPer100g, 'kcal')}`,
+      `proteína ${formatNutrient(record.proteinGPer100g, 'g')}`,
+      `carboidratos ${formatNutrient(record.carbohydratesGPer100g, 'g')}`,
+      `gorduras ${formatNutrient(record.fatGPer100g, 'g')}`,
+      `sódio ${formatNutrient(record.sodiumMgPer100g, 'mg')}`
+    ].join('; ');
+
+    if (tab === 'diseases') {
+      const allergens = record.allergens?.length
+        ? record.allergens.join(', ')
+        : 'nenhum alérgeno declarado neste cadastro';
+      return `A fonte declara: ${allergens}. O cadastro não permite concluir que o alimento cause ou trate uma doença; confirme os ingredientes no rótulo e considere sua condição individual.`;
+    }
+
+    if (tab === 'ingredients') {
+      return `Ingredientes registrados: ${ingredients}. Por 100 g, a fonte informa ${nutrition}. Esses dados não bastam para concluir se uma refeição é nutritiva sem considerar porção e preparo.`;
+    }
+
+    if (tab === 'data') {
+      return `Cadastro de ${record.name}, marca ${record.brand}, fonte ${record.source}. Por 100 g: ${nutrition}. Ingredientes: ${ingredients}.`;
+    }
+
+    return `O cadastro de ${record.name} (${record.source}) informa estes ingredientes: ${ingredients}. Por 100 g: ${nutrition}.`;
+  };
+
   const buildFoodFactsContext = (post: FoodPost) => {
     const selectedMatch = availableFoodMatches.find(
       (record) => `${record.source}:${record.externalId}` === selectedMatchKey
@@ -248,7 +278,7 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
           post,
           prompts[tab],
           buildFoodFactsContext(post),
-          post.imageUrl
+          null
         );
         if (currentFoodPostId.current === post.id) {
           setResearchResults((current) => ({ ...current, [tab]: response }));
@@ -329,7 +359,7 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
         post,
         `Seção: ${conversationTabTitles[tab]}. Responda objetivamente à pergunta: ${question}`,
         buildFoodFactsContext(post),
-        post.imageUrl,
+        null,
         history
       );
       if (currentFoodPostId.current === post.id) {
@@ -340,10 +370,26 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
       }
     } catch (error) {
       if (currentFoodPostId.current === post.id) {
+        const errorMessage =
+          error instanceof Error ? error.message : 'Não foi possível enviar a pergunta.';
         setTabConversationErrors((current) => ({
           ...current,
-          [tab]: error instanceof Error ? error.message : 'Não foi possível enviar a pergunta.'
+          [tab]: errorMessage
         }));
+        if (selectedFoodMatch) {
+          setTabConversations((current) => ({
+            ...current,
+            [tab]: [
+              ...(current[tab] || []),
+              {
+                id: `api_fallback_${tab}_${Date.now()}`,
+                isFromUser: false,
+                text: `A IA não conseguiu responder. Segue uma leitura limitada aos dados da API: ${buildApiFallbackSummary(tab, selectedFoodMatch)}`,
+                timestampLabel: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+              }
+            ]
+          }));
+        }
       }
     } finally {
       if (currentFoodPostId.current === post.id) {
@@ -401,11 +447,7 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
     setReportError(null);
     setFoodContextRemoved(false);
     if (!autoResearchOnOpen) return;
-    const researchTab: ResearchTab =
-      initialTab === 'ingredients' || initialTab === 'diseases' || initialTab === 'composition'
-        ? initialTab
-        : 'composition';
-    void runFoodResearch(researchTab, foodPost);
+    if (initialTab === 'ingredients') void runFoodResearch(initialTab, foodPost);
   }, [foodPost?.id, autoResearchOnOpen, initialTab]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -485,7 +527,7 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
 
         {researchErrors[tab] && (
           <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-            <p className="font-semibold">A IA não respondeu; buscando dados da API como alternativa.</p>
+            <p className="font-semibold">Não foi possível concluir esta resposta com IA.</p>
             <p className="mt-1 break-words">{researchErrors[tab]}</p>
             {post.foodDataStatus === 'loaded' && !post.foodDataMatches?.length && (
               <p className="mt-1">A API também não encontrou um cadastro correspondente.</p>
@@ -503,13 +545,10 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
         {researchErrors[tab] && selectedFoodMatch && (
           <div className="rounded-xl border border-green-200 bg-green-50 p-3">
             <p className="text-xs font-bold text-green-900">
-              Alternativa da API · {selectedFoodMatch.source}
+              Alternativa baseada na API · {selectedFoodMatch.source}
             </p>
-            <p className="mt-1 text-xs text-gray-800">{selectedFoodMatch.name}</p>
-            <p className="mt-1 text-[11px] text-gray-600">
-              {formatNutrient(selectedFoodMatch.caloriesPer100g, 'kcal')} ·{' '}
-              {formatNutrient(selectedFoodMatch.carbohydratesGPer100g, 'g')} de carboidratos ·{' '}
-              {formatNutrient(selectedFoodMatch.proteinGPer100g, 'g')} de proteína por 100 g
+            <p className="mt-1 text-xs leading-relaxed text-gray-800">
+              {buildApiFallbackSummary(tab, selectedFoodMatch)}
             </p>
             <button
               type="button"
@@ -805,7 +844,7 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
       const research = await Promise.all(
         researchTabs.map((tab) => runFoodResearch(tab, post))
       );
-      let apiMatches = post.foodDataMatches || [];
+      let apiMatches = [...(post.foodDataMatches || []), ...apiSearchResults];
       let apiError = post.foodDataError;
       if (post.foodDataStatus !== 'loaded') {
         const fetchedMatches = await onLoadFoodData(
@@ -813,7 +852,14 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
           post.foodDataStatus === 'error'
         );
         if (fetchedMatches) {
-          apiMatches = fetchedMatches;
+          apiMatches = [...apiMatches, ...fetchedMatches].filter(
+            (match, index, matches) =>
+              matches.findIndex(
+                (candidate) =>
+                  candidate.source === match.source &&
+                  candidate.externalId === match.externalId
+              ) === index
+          );
           apiError = undefined;
         } else {
           apiError = post.foodDataError || 'A consulta à API não foi concluída.';

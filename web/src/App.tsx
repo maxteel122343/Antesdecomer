@@ -72,6 +72,10 @@ const QUESTIONS = [
   { key: 'sodium_control', question: 'Você controla ingestão de sódio?', options: ['Sim, rigoroso', 'Moderado', 'Não controlo'] }
 ];
 
+type AiCreditResult =
+  | { ok: true }
+  | { ok: false; reason: 'insufficient' | 'session' | 'error'; message: string };
+
 export default function App() {
   const [posts, setPosts] = useState<FoodPost[]>(SEED_FEED_POSTS);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -340,36 +344,37 @@ export default function App() {
     };
   }, [user?.id]);
 
-  const consumeAiAction = async (): Promise<'ok' | 'insufficient' | 'error' | 'session'> => {
+  const consumeAiAction = async (): Promise<AiCreditResult> => {
     if (!authReady) {
-      setToast('Aguarde a validação da sua sessão antes de usar a IA.');
-      return 'session';
+      const message = 'Aguarde a validação da sua sessão antes de usar a IA.';
+      setToast(message);
+      return { ok: false, reason: 'session', message };
     }
 
     try {
       const result = await consumeAiCreditsWeb(user);
       if (result.ok) {
         setCredits(result.remaining);
-        return 'ok';
+        return { ok: true };
       }
 
       const freshBalance = user ? await fetchProfileCredits(user.id) : result.remaining;
       setCredits(freshBalance);
       if (freshBalance >= AI_ACTION_CREDIT_COST) {
-        setToast('Seu saldo é suficiente, mas não foi possível confirmar o débito. Tente novamente.');
-        return 'error';
+        const message = 'Seu saldo é suficiente, mas não foi possível confirmar o débito. Tente novamente.';
+        setToast(message);
+        return { ok: false, reason: 'error', message };
       }
       setPaymentError(null);
       setShowCreditsModal(true);
-      setToast(`Esta análise usa ${AI_ACTION_CREDIT_COST} créditos. Adicione créditos para continuar.`);
-      return 'insufficient';
+      const message = `Saldo insuficiente: esta análise usa ${AI_ACTION_CREDIT_COST} créditos.`;
+      setToast(message);
+      return { ok: false, reason: 'insufficient', message };
     } catch (error) {
-      setToast(
-        error instanceof Error
-          ? `Não foi possível validar seus créditos: ${error.message}`
-          : 'Não foi possível validar seus créditos.'
-      );
-      return 'error';
+      const detail = error instanceof Error ? error.message : 'erro desconhecido';
+      const message = `Não foi possível validar seus créditos: ${detail}`;
+      setToast(message);
+      return { ok: false, reason: 'error', message };
     }
   };
 
@@ -1341,7 +1346,8 @@ export default function App() {
   };
 
   const handlePhotoFile = async (file: File) => {
-    if ((await consumeAiAction()) !== 'ok') return;
+    const creditResult = await consumeAiAction();
+    if (!creditResult.ok) return;
     setShutterFlash(true);
     setTimeout(() => setShutterFlash(false), 260);
     const localUrl = URL.createObjectURL(file);
@@ -1516,8 +1522,9 @@ export default function App() {
     imageInput?: File | string | null,
     conversationHistory: { role: 'user' | 'assistant'; content: string }[] = []
   ): Promise<ChatMessage> => {
-    if ((await consumeAiAction()) !== 'ok') {
-      throw new Error('Análise não iniciada. Adicione créditos para continuar.');
+    const creditResult = await consumeAiAction();
+    if (!creditResult.ok) {
+      throw new Error(creditResult.message);
     }
     const response = await chatNutritionWeb(
       question,
@@ -1569,7 +1576,6 @@ export default function App() {
     imageInput?: File | string | null,
     targetFood: FoodPost | null = activePost
   ): Promise<boolean> => {
-    if ((await consumeAiAction()) !== 'ok') return false;
     const promptText = text.trim() || 'Analise esta foto de alimento e seus possíveis riscos.';
     const previewUrl =
       imageInput instanceof File ? URL.createObjectURL(imageInput) : imageInput || undefined;
@@ -1580,8 +1586,10 @@ export default function App() {
       imageUrl: previewUrl,
       timestampLabel: timeNowHHmm()
     };
-    setChatMessages((prev) => [...prev, userMsg]);
     setIsChatThinking(true);
+    let userMessageAdded = false;
+    let factsContext = '';
+    let hasApiRecords = false;
     try {
       const explicitSearch = /\b(pesquise|pesquisar|pesquisa|busque|buscar|procure|encontre|consulte|compare)\b/i.test(
         promptText
@@ -1593,10 +1601,10 @@ export default function App() {
       let responseFoodName = targetFood?.name || promptText;
       let responseIngredients = targetFood?.ingredients || [];
       let imageForAnalysis = imageInput ?? targetFood?.imageUrl ?? null;
-      let factsContext = '';
 
       if (explicitSearch || !targetFood) {
         const matches = await searchFoodDatabasesWeb(apiQuery);
+        hasApiRecords = matches.length > 0;
         factsContext = matches.length
           ? [
               'Registros nutricionais encontrados nas APIs; cada registro pode representar variedade ou preparo diferente:',
@@ -1624,6 +1632,7 @@ export default function App() {
         if (!matches.length && targetFood.foodDataStatus !== 'loaded') {
           matches = (await loadFoodDataForPost(targetFood)) || [];
         }
+        hasApiRecords = matches.length > 0;
         contextFood =
           matches.length > 0
             ? { ...targetFood, foodDataMatches: matches, foodDataStatus: 'loaded' }
@@ -1631,6 +1640,30 @@ export default function App() {
         factsContext = buildChatFoodFactsContext(contextFood);
       }
 
+      const creditResult = await consumeAiAction();
+      if (!creditResult.ok) {
+        if (!hasApiRecords) return false;
+        const apiFallback = [
+          `Não consegui concluir a resposta com IA. ${creditResult.message}`,
+          'Como alternativa, estes são os dados retornados pela API; eles não substituem uma avaliação nutricional individual:',
+          factsContext
+        ].join('\n\n');
+        setChatMessages((prev) => [
+          ...prev,
+          userMsg,
+          {
+            id: `api_fallback_${Date.now()}`,
+            isFromUser: false,
+            text: apiFallback,
+            timestampLabel: timeNowHHmm()
+          }
+        ]);
+        userMessageAdded = true;
+        return true;
+      }
+
+      setChatMessages((prev) => [...prev, userMsg]);
+      userMessageAdded = true;
       const res = await chatNutritionWeb(
         promptText,
         responseFoodName,
@@ -1654,12 +1687,17 @@ export default function App() {
         }
       ]);
     } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : 'Erro ao consultar a Nutrita.';
+      const apiFallback = hasApiRecords
+        ? `\n\nDados da API disponíveis como alternativa (sem análise da IA):\n${factsContext}`
+        : '';
       setChatMessages((prev) => [
         ...prev,
+        ...(!userMessageAdded ? [userMsg] : []),
         {
           id: `ai_err_${Date.now()}`,
           isFromUser: false,
-          text: err instanceof Error ? err.message : 'Erro ao consultar a Nutrita.',
+          text: `${errorMessage}${apiFallback}`,
           timestampLabel: timeNowHHmm()
         }
       ]);
