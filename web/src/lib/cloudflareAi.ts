@@ -232,36 +232,31 @@ Alimento em foco: ${foodName}
 Ingredientes conhecidos: ${ingredients.join(', ')}
 Dados nutricionais e fonte disponíveis:
 ${factsContext.trim() || 'Nenhum dado nutricional verificado foi fornecido.'}
-  Pergunta atual do usuário: "${userMessage}"
+Pergunta atual do usuário: "${userMessage}"
 
-  Converse naturalmente e responda primeiro à pergunta atual, considerando o histórico da conversa. Faça uma pergunta curta quando precisar saber a variedade, o preparo ou a porção para responder com segurança; não repita um relatório completo em toda mensagem. Use os dados fornecidos sem alterar números, unidades ou fonte. Diferencie sempre valores por 100 g de valores por porção. Não estime calorias, peso, porção, ingredientes ou alergênicos ausentes; diga claramente quando a informação não estiver disponível. Não faça diagnóstico médico.
+Converse naturalmente e responda primeiro à pergunta atual, considerando o histórico da conversa. Faça uma pergunta curta quando precisar saber a variedade, o preparo ou a porção para responder com segurança; não repita um relatório completo em toda mensagem. Use os dados fornecidos sem alterar números, unidades ou fonte. Diferencie sempre valores por 100 g de valores por porção. Não estime calorias, peso, porção, ingredientes ou alergênicos ausentes; diga claramente quando a informação não estiver disponível. Não faça diagnóstico médico.
 Se houver registros de variedades ou preparos diferentes e o usuário não especificar qual deseja, deixe a diferença clara e não escolha um valor como se fosse universal. Cite a fonte dos valores utilizados.
 
-Responda EXCLUSIVAMENTE em JSON válido (sem markdown):
-{
-    "intro_text": "resposta conversacional em português",
-    "possible_causes": [],
-    "recommendations": []
-}`;
+Responda em texto simples, com no máximo 3 frases curtas. Não use títulos como "Introdução", não repita a lista de ingredientes ou dados que não sejam necessários e não use listas genéricas.`;
 
-    const recentHistory = conversationHistory.slice(-10).map((turn) => ({
-      role: turn.role,
-      content: turn.content.slice(0, 1200)
-    }));
-    const userContent = useVision
-      ? [
-          { type: 'text', text: prompt },
-          { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${base64}` } }
-        ]
-      : prompt;
-    const messages = [
-      {
-        role: 'system',
-        content: 'Responda em português brasileiro, mantenha o contexto da conversa e retorne apenas JSON válido.'
-      },
-      ...recentHistory,
-      { role: 'user', content: userContent }
-    ];
+  const recentHistory = conversationHistory.slice(-10).map((turn) => ({
+    role: turn.role,
+    content: turn.content.slice(0, 1200)
+  }));
+  const userContent = useVision
+    ? [
+        { type: 'text', text: prompt },
+        { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${base64}` } }
+      ]
+    : prompt;
+  const messages = [
+    {
+      role: 'system',
+      content: 'Responda em português brasileiro, mantenha o contexto da conversa e use texto simples, curto e direto, sem markdown.'
+    },
+    ...recentHistory,
+    { role: 'user', content: userContent }
+  ];
 
   const resp = await fetch(cfUrl(model), {
     method: 'POST',

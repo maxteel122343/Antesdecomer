@@ -24,6 +24,20 @@ import { AI_ACTION_CREDIT_COST } from '../lib/supabase';
 
 type FoodInfoTab = 'composition' | 'ingredients' | 'diseases' | 'chat' | 'data';
 type ResearchTab = Exclude<FoodInfoTab, 'chat' | 'data'>;
+type ConversationTab = Exclude<FoodInfoTab, 'chat'>;
+type ChatHistoryTurn = { role: 'user' | 'assistant'; content: string };
+const conversationTabTitles: Record<ConversationTab, string> = {
+  composition: 'Composição',
+  ingredients: 'Ingredientes',
+  diseases: 'Doenças relacionadas',
+  data: 'Dados da API'
+};
+const conversationTabPlaceholders: Record<ConversationTab, string> = {
+  composition: 'Pergunte sobre a composição...',
+  ingredients: 'Pergunte sobre ingredientes ou preparo...',
+  diseases: 'Pergunte sobre alergias e condições...',
+  data: 'Pergunte sobre os dados e a fonte...'
+};
 
 interface ChatAiModalProps {
   messages: ChatMessage[];
@@ -38,7 +52,8 @@ interface ChatAiModalProps {
     post: FoodPost,
     question: string,
     factsContext: string,
-    imageInput?: File | string | null
+    imageInput?: File | string | null,
+    conversationHistory?: ChatHistoryTurn[]
   ) => Promise<ChatMessage>;
   onLoadFoodData: (post: FoodPost, retry?: boolean) => Promise<ExternalFoodRecord[] | null>;
   onRemoveFoodContext: () => void;
@@ -68,6 +83,10 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
   const [researchResults, setResearchResults] = useState<Partial<Record<ResearchTab, ChatMessage>>>({});
   const [researchLoading, setResearchLoading] = useState<Partial<Record<ResearchTab, boolean>>>({});
   const [researchErrors, setResearchErrors] = useState<Partial<Record<ResearchTab, string>>>({});
+  const [tabDrafts, setTabDrafts] = useState<Partial<Record<ConversationTab, string>>>({});
+  const [tabConversations, setTabConversations] = useState<Partial<Record<ConversationTab, ChatMessage[]>>>({});
+  const [tabConversationLoading, setTabConversationLoading] = useState<Partial<Record<ConversationTab, boolean>>>({});
+  const [tabConversationErrors, setTabConversationErrors] = useState<Partial<Record<ConversationTab, string>>>({});
   const [selectedMatchKey, setSelectedMatchKey] = useState<string | null>(null);
   const [isDownloadingReport, setIsDownloadingReport] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
@@ -121,11 +140,11 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
   const runFoodResearch = (tab: ResearchTab, post: FoodPost): Promise<ChatMessage | null> => {
     const prompts: Record<ResearchTab, string> = {
       composition:
-        'Explique a composição deste alimento usando primeiro os dados verificáveis fornecidos. Diferencie o que foi confirmado do que é provável e declare o que não pode ser confirmado.',
+        'Na aba Composição, descreva objetivamente apenas os componentes conhecidos e o que a fonte confirma. Em até 3 frases; não repita a lista de ingredientes nem crie uma introdução genérica.',
       ingredients:
-        'Explique os ingredientes conhecidos deste alimento. Não invente ingredientes. Se a receita não estiver disponível, diga isso; se sugerir um preparo caseiro, identifique claramente como sugestão, não como composição confirmada do produto.',
+        'Na aba Ingredientes, responda somente sobre ingredientes ou preparo. Separe claramente o que foi informado do que não pode ser confirmado. Não invente receita nem repita a composição; seja breve.',
       diseases:
-        'Explique, sem diagnosticar, quais alergias, intolerâncias ou condições de saúde podem exigir atenção em relação a este alimento. Baseie-se nos dados fornecidos e deixe claro quando não houver evidência suficiente.'
+        'Na aba Doenças, indique apenas alergias, intolerâncias ou condições com relação direta e bem estabelecida aos ingredientes fornecidos. Para cada risco, diga qual ingrediente o justifica e inclua a ressalva necessária sobre o rótulo. Não especule sobre contaminação cruzada, lactose, sulfitos ou outras condições sem evidência. Se não houver base suficiente, diga isso objetivamente em uma frase. Não repita a introdução nem a lista completa de ingredientes.'
     };
     const requestKey = `${post.id}:${tab}`;
     const pendingRequest = researchRequests.current.get(requestKey);
@@ -182,9 +201,78 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
     void runFoodResearch(tab, foodPost);
   };
 
+  const handleTabQuestionSubmit = async (
+    event: React.FormEvent,
+    tab: ConversationTab
+  ) => {
+    event.preventDefault();
+    const post = foodPost;
+    const question = tabDrafts[tab]?.trim();
+    if (!post || !question || tabConversationLoading[tab]) return;
+
+    const previousMessages = tabConversations[tab] || [];
+    const initialResearchResult = tab === 'data' ? undefined : researchResults[tab];
+    const history: ChatHistoryTurn[] = [
+      ...(initialResearchResult
+        ? [{ role: 'assistant' as const, content: initialResearchResult.text }]
+        : []),
+      ...previousMessages.map((message) => ({
+        role: message.isFromUser ? 'user' as const : 'assistant' as const,
+        content: message.text || (message.imageUrl ? '[Imagem de alimento enviada]' : '')
+      }))
+    ];
+    const userMessage: ChatMessage = {
+      id: `tab_user_${tab}_${Date.now()}`,
+      isFromUser: true,
+      text: question,
+      timestampLabel: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+    };
+
+    setTabDrafts((current) => ({ ...current, [tab]: '' }));
+    setTabConversations((current) => ({
+      ...current,
+      [tab]: [...(current[tab] || []), userMessage]
+    }));
+    setTabConversationLoading((current) => ({ ...current, [tab]: true }));
+    setTabConversationErrors((current) => ({ ...current, [tab]: undefined }));
+
+    try {
+      const response = await onAskFoodChat(
+        post,
+        `Seção: ${conversationTabTitles[tab]}. Responda objetivamente à pergunta: ${question}`,
+        buildFoodFactsContext(post),
+        post.imageUrl,
+        history
+      );
+      if (currentFoodPostId.current === post.id) {
+        setTabConversations((current) => ({
+          ...current,
+          [tab]: [...(current[tab] || []), response]
+        }));
+      }
+    } catch (error) {
+      if (currentFoodPostId.current === post.id) {
+        setTabConversationErrors((current) => ({
+          ...current,
+          [tab]: error instanceof Error ? error.message : 'Não foi possível enviar a pergunta.'
+        }));
+      }
+    } finally {
+      if (currentFoodPostId.current === post.id) {
+        setTabConversationLoading((current) => ({ ...current, [tab]: false }));
+      }
+    }
+  };
+
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, isThinking]);
+
+  useEffect(() => {
+    if (activeTab !== 'chat' && tabConversations[activeTab]?.length) {
+      listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [activeTab, tabConversations, tabConversationLoading]);
 
   useEffect(() => {
     if (!foodPost) {
@@ -193,6 +281,10 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
       setResearchResults({});
       setResearchLoading({});
       setResearchErrors({});
+      setTabDrafts({});
+      setTabConversations({});
+      setTabConversationLoading({});
+      setTabConversationErrors({});
       setSelectedMatchKey(null);
       setReportError(null);
       return;
@@ -203,6 +295,10 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
     setResearchResults({});
     setResearchLoading({});
     setResearchErrors({});
+    setTabDrafts({});
+    setTabConversations({});
+    setTabConversationLoading({});
+    setTabConversationErrors({});
     setSelectedMatchKey(null);
     setReportError(null);
     setFoodContextRemoved(false);
@@ -347,14 +443,39 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
                 </ul>
               </div>
             ) : null}
-            <p className="mt-2 border-t border-gray-100 pt-2 text-[10px] text-gray-500">
-              Conteúdo gerado por IA; confirme ingredientes e informações clínicas em fontes confiáveis.
-            </p>
           </article>
         )}
+        {renderTabConversation(tab)}
       </div>
     );
   };
+
+  const renderTabConversation = (tab: ConversationTab) => (
+    <div className="space-y-2" aria-live="polite">
+      {(tabConversations[tab] || []).map((message) => (
+        <div key={message.id} className={`flex ${message.isFromUser ? 'justify-end' : 'justify-start'}`}>
+          <div
+            className={`max-w-[90%] whitespace-pre-wrap rounded-xl px-3 py-2 text-xs leading-relaxed ${
+              message.isFromUser
+                ? 'bg-green-700 text-white'
+                : 'border border-gray-200 bg-white text-gray-800'
+            }`}
+          >
+            {message.text}
+          </div>
+        </div>
+      ))}
+      {tabConversationLoading[tab] && (
+        <p className="text-xs text-green-800" role="status">A IA está respondendo...</p>
+      )}
+      {tabConversationErrors[tab] && (
+        <p className="rounded-lg bg-red-50 p-2 text-xs text-red-700" role="alert">
+          {tabConversationErrors[tab]}
+        </p>
+      )}
+      <div ref={listEndRef} />
+    </div>
+  );
 
   const renderApiData = () => {
     if (!foodPost) return null;
@@ -416,6 +537,8 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
                     setSelectedMatchKey(key);
                     setResearchResults({});
                     setResearchErrors({});
+                    setTabConversations({});
+                    setTabConversationErrors({});
                   }}
                   className={`w-full rounded-xl border p-2 text-left ${
                     selectedFoodMatch?.externalId === match.externalId && selectedFoodMatch.source === match.source
@@ -480,6 +603,7 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
             </p>
           </article>
         )}
+        {renderTabConversation('data')}
       </div>
     );
   };
@@ -883,6 +1007,33 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
                   disabled={isThinking || (!draft.trim() && !pendingFile)}
                   className="flex h-9 w-9 items-center justify-center rounded-full bg-[#1F8A4C] text-white hover:bg-green-800 disabled:opacity-50"
                   aria-label="Enviar"
+                >
+                  <Send className="h-4 w-4" />
+                </button>
+              </form>
+            </>
+          )}
+          {activeTab !== 'chat' && foodPost && (
+            <>
+              <form
+                onSubmit={(event) => void handleTabQuestionSubmit(event, activeTab)}
+                className="mx-3.5 mb-2 flex items-end gap-2 rounded-2xl border border-gray-200 bg-white p-2 shadow-sm"
+              >
+                <textarea
+                  rows={2}
+                  value={tabDrafts[activeTab] || ''}
+                  onChange={(event) =>
+                    setTabDrafts((current) => ({ ...current, [activeTab]: event.target.value }))
+                  }
+                  placeholder={conversationTabPlaceholders[activeTab]}
+                  aria-label={`Pergunte sobre ${conversationTabTitles[activeTab]}`}
+                  className="max-h-20 min-h-10 flex-1 resize-none bg-transparent px-1 py-2 text-sm text-gray-900 outline-none placeholder:text-gray-400"
+                />
+                <button
+                  type="submit"
+                  disabled={Boolean(tabConversationLoading[activeTab]) || !tabDrafts[activeTab]?.trim()}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#1F8A4C] text-white hover:bg-green-800 disabled:opacity-50"
+                  aria-label="Enviar pergunta"
                 >
                   <Send className="h-4 w-4" />
                 </button>

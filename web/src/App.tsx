@@ -1173,7 +1173,8 @@ export default function App() {
     targetFood: FoodPost,
     question: string,
     factsContext: string,
-    imageInput?: File | string | null
+    imageInput?: File | string | null,
+    conversationHistory: { role: 'user' | 'assistant'; content: string }[] = []
   ): Promise<ChatMessage> => {
     if ((await consumeAiAction()) !== 'ok') {
       throw new Error('Análise não iniciada. Adicione créditos para continuar.');
@@ -1183,7 +1184,8 @@ export default function App() {
       targetFood.name,
       targetFood.ingredients,
       imageInput,
-      factsContext
+      factsContext,
+      conversationHistory
     );
     return {
       id: `food_ai_${Date.now()}`,
