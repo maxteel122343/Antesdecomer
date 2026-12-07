@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Bookmark,
   Camera,
+  CalendarDays,
   Dumbbell,
   MessageCircle,
   MoreHorizontal,
@@ -20,6 +21,7 @@ import {
   fetchCreditPackagesWeb,
   fetchFoodDecisionStats,
   fetchFoodAteLikeStats,
+  fetchFoodCalendarEntries,
   fetchPostLikeStats,
   fetchProfileCredits,
   fetchRemoteFoodPosts,
@@ -59,6 +61,7 @@ import type {
   ExternalFoodRecord,
   FoodComment,
   FitnessNutritionData,
+  FoodCalendarEntry,
   FoodPost,
   PersonalListItem,
   PixPaymentState,
@@ -68,6 +71,7 @@ import type {
 import { FeedPostCard } from './components/FeedPostCard';
 import { CommentsModal } from './components/CommentsModal';
 import { ChatAiModal } from './components/ChatAiModal';
+import { CalendarModal } from './components/CalendarModal';
 import { CreditsDepositModal } from './components/CreditsDepositModal';
 import {
   AuthModal,
@@ -147,6 +151,10 @@ export default function App() {
   const [showScannerModal, setShowScannerModal] = useState(false);
   const [showListsModal, setShowListsModal] = useState(false);
   const [showDbModal, setShowDbModal] = useState(false);
+  const [showCalendarModal, setShowCalendarModal] = useState(false);
+  const [calendarEntries, setCalendarEntries] = useState<FoodCalendarEntry[]>([]);
+  const [calendarLoading, setCalendarLoading] = useState(false);
+  const [calendarError, setCalendarError] = useState<string | null>(null);
   const [pendingBarcode, setPendingBarcode] = useState<string | null>(null);
   const [fitnessMode, setFitnessMode] = useState(false);
   const [fitnessEstimatePostId, setFitnessEstimatePostId] = useState<string | null>(null);
@@ -197,6 +205,7 @@ export default function App() {
   const foodAteMutationVersionsRef = useRef(new Map<string, number>());
   const foodDecisionMutationVersionsRef = useRef(new Map<string, number>());
   const postLikeMutationVersionsRef = useRef(new Map<string, number>());
+  const calendarLoadRequestRef = useRef(0);
 
   const activePost = posts[activeIndex] || posts[0];
   const fitnessEstimatePost = posts.find((post) => post.id === fitnessEstimatePostId) || null;
@@ -217,6 +226,24 @@ export default function App() {
     setShowChatAiModal(true);
   };
 
+  const loadFoodCalendar = useCallback(async (userId: string) => {
+    const requestId = ++calendarLoadRequestRef.current;
+    setCalendarLoading(true);
+    setCalendarError(null);
+    try {
+      const entries = await fetchFoodCalendarEntries(userId);
+      if (calendarLoadRequestRef.current === requestId) setCalendarEntries(entries);
+    } catch (error) {
+      if (calendarLoadRequestRef.current === requestId) {
+        setCalendarError(
+          error instanceof Error ? error.message : 'Não foi possível carregar o calendário.'
+        );
+      }
+    } finally {
+      if (calendarLoadRequestRef.current === requestId) setCalendarLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!user) {
       setFitnessMode(false);
@@ -224,6 +251,17 @@ export default function App() {
     }
     setFitnessMode(localStorage.getItem(`ea_fitness_mode_${user.id}`) === 'true');
   }, [user?.id]);
+
+  useEffect(() => {
+    if (!user) {
+      calendarLoadRequestRef.current += 1;
+      setCalendarEntries([]);
+      setCalendarError(null);
+      setCalendarLoading(false);
+      return;
+    }
+    void loadFoodCalendar(user.id);
+  }, [user?.id, loadFoodCalendar]);
 
   const openFoodReportModal = (post: FoodPost) => {
     setChatFoodPostOverride(null);
@@ -1592,6 +1630,8 @@ export default function App() {
 
       const postToPublish: FoodPost = {
         ...post,
+        createdAt: new Date().toISOString(),
+        communityPostId: post.communityPostId || crypto.randomUUID(),
         name: title,
         description,
         userTitle: title,
@@ -1603,7 +1643,10 @@ export default function App() {
         isCommunityPost: Boolean(user)
       };
 
-      if (user) await saveFoodScanPost(postToPublish, user);
+      if (user) {
+        await saveFoodScanPost(postToPublish, user);
+        void loadFoodCalendar(user.id);
+      }
       setPosts((current) => [postToPublish, ...current]);
       setPostComposerDraft(null);
       setActiveIndex(0);
@@ -1641,6 +1684,9 @@ export default function App() {
     try {
       const imageCleanupWarning = await deleteFoodScanPost(post.communityPostId);
       setPosts((current) => current.filter((item) => item.communityPostId !== post.communityPostId));
+      setCalendarEntries((current) =>
+        current.filter((entry) => entry.id !== post.communityPostId)
+      );
       setActiveIndex((index) => Math.min(index, Math.max(0, posts.length - 2)));
       setToast(
         imageCleanupWarning
@@ -1655,6 +1701,38 @@ export default function App() {
   const timeNowHHmm = () =>
     new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
+  const buildFoodCalendarContext = (): string => {
+    if (!user) return 'Calendário alimentar: não há histórico pessoal disponível nesta sessão.';
+    if (calendarLoading) return 'Calendário alimentar: o histórico pessoal ainda está carregando; não presuma que não existam posts.';
+    if (calendarError) return 'Calendário alimentar: não foi possível carregar o histórico pessoal.';
+    if (!calendarEntries.length) return 'Calendário alimentar: nenhum post pessoal registrado.';
+
+    const recentEntries = [...calendarEntries]
+      .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))
+      .slice(0, 30);
+    return [
+      'Histórico pessoal de publicações (horários no fuso local; até 30 posts recentes):',
+      ...recentEntries.map((entry) => {
+        const nutrients = [
+          entry.caloriesKcal !== undefined ? `${Math.round(entry.caloriesKcal)} kcal` : null,
+          entry.proteinG !== undefined ? `${entry.proteinG.toFixed(1)} g proteína` : null,
+          entry.carbohydratesG !== undefined ? `${entry.carbohydratesG.toFixed(1)} g carboidratos` : null,
+          entry.fatG !== undefined ? `${entry.fatG.toFixed(1)} g gorduras` : null
+        ].filter(Boolean);
+        const timestamp = new Date(entry.createdAt).toLocaleString('pt-BR', {
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit'
+        });
+        return `- ${timestamp}: ${entry.title}${nutrients.length ? ` (${nutrients.join(', ')}; dados do post, possivelmente estimados ou por 100 g)` : ''}.`;
+      }),
+      'Esses registros indicam publicações, não confirmam consumo, quantidade ingerida ou horário de uma refeição. Valores nutricionais podem ser estimativas ou estar expressos por 100 g; não some como ingestão diária. Não infira ingestão nem padrões de saúde a partir deles.'
+    ].join('\n');
+  };
+
   const askFoodChat = async (
     targetFood: FoodPost,
     question: string,
@@ -1662,6 +1740,9 @@ export default function App() {
     imageInput?: File | string | null,
     conversationHistory: { role: 'user' | 'assistant'; content: string }[] = []
   ): Promise<ChatMessage> => {
+    const completeFactsContext = [factsContext, buildFoodCalendarContext()]
+      .filter(Boolean)
+      .join('\n\n');
     const creditResult = await consumeAiAction();
     if (!creditResult.ok) {
       throw new Error(creditResult.message);
@@ -1671,7 +1752,7 @@ export default function App() {
       targetFood.name,
       targetFood.ingredients,
       imageInput,
-      factsContext,
+      completeFactsContext,
       conversationHistory
     );
     return {
@@ -1780,6 +1861,7 @@ export default function App() {
         factsContext = buildChatFoodFactsContext(contextFood);
       }
 
+      factsContext = [factsContext, buildFoodCalendarContext()].filter(Boolean).join('\n\n');
       const creditResult = await consumeAiAction();
       if (!creditResult.ok) {
         if (!hasApiRecords) return false;
@@ -2116,6 +2198,14 @@ export default function App() {
             <span>Listas</span>
           </button>
           <button
+            onClick={() => setShowCalendarModal(true)}
+            className="flex flex-col items-center gap-0.5 text-[11px] font-medium text-gray-600 hover:text-gray-900"
+            aria-label="Abrir calendário de posts"
+          >
+            <CalendarDays className="h-5 w-5" />
+            <span>Calendário</span>
+          </button>
+          <button
             onClick={() => setShowScannerModal(true)}
             className="flex items-center gap-1.5 rounded-full bg-green-700 px-4 py-2 text-xs font-bold text-white shadow-md hover:bg-green-800"
             aria-label="Abrir câmera ao vivo"
@@ -2167,6 +2257,23 @@ export default function App() {
             setToast('Denúncia registrada para revisão.');
           }}
           onClose={() => setShowCommentsModal(false)}
+        />
+      )}
+
+      {showCalendarModal && (
+        <CalendarModal
+          entries={calendarEntries}
+          isAuthenticated={Boolean(user)}
+          isLoading={calendarLoading}
+          error={calendarError}
+          onRetry={() => {
+            if (user) void loadFoodCalendar(user.id);
+          }}
+          onOpenAuth={() => {
+            setShowCalendarModal(false);
+            setShowAuthModal(true);
+          }}
+          onClose={() => setShowCalendarModal(false)}
         />
       )}
 

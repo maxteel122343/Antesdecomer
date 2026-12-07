@@ -397,7 +397,8 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
         summary: isProductSummaryVisible
       };
       setIsVerticalLayout(true);
-      setIsProductSummaryVisible(true);
+      setIsProductSummaryVisible(false);
+      setPanelTab('comments');
     } else if (!isFitnessMode && fitnessLayoutBeforeRef.current) {
       setIsVerticalLayout(fitnessLayoutBeforeRef.current.vertical);
       setIsProductSummaryVisible(fitnessLayoutBeforeRef.current.summary);
@@ -747,7 +748,7 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
           </button>
         </div>
 
-        {!isProductSummaryVisible && (
+        {(!isProductSummaryVisible || isFitnessMode) && (
           <h2 className="mt-2 font-display text-base font-bold leading-tight text-gray-900">
             {post.name}
           </h2>
@@ -765,7 +766,7 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
           ))}
         </div>
 
-        {isProductSummaryVisible ? (
+        {isProductSummaryVisible && !isFitnessMode ? (
           <section className="mt-2 rounded-2xl border border-gray-200 bg-white p-3 shadow-sm">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
@@ -775,16 +776,22 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
               <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
-                  onClick={openFoodChat}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    openFoodChat();
+                  }}
                   className="flex h-7 w-7 items-center justify-center rounded-full border border-green-200 text-green-700 hover:bg-green-50"
                   aria-label="Abrir chat de IA sobre o produto"
                   title="Abrir chat de IA sobre o produto"
                 >
-                  <PanelRight className="h-3.5 w-3.5" />
+                  <Sparkles className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIsVerticalLayout((vertical) => !vertical)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setIsVerticalLayout((vertical) => !vertical);
+                  }}
                   className="flex h-7 w-7 items-center justify-center rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50"
                   aria-label={isVerticalLayout ? 'Usar layout horizontal' : 'Usar layout vertical'}
                   title={isVerticalLayout ? 'Layout horizontal' : 'Layout vertical'}
@@ -938,6 +945,71 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
         ) : (
         /* Inline Food Photo + Comment Panel */
         <div className="relative mt-2 flex flex-wrap items-start gap-y-2">
+        <div className="order-0 flex w-full flex-wrap items-center justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onAnalyzePostImage(post);
+            }}
+            className="flex h-8 items-center gap-1 rounded-full border border-gray-200 bg-white px-2.5 text-[10px] font-bold text-gray-700 hover:bg-gray-50"
+            aria-label="Analisar imagem com IA"
+            title="Descrever e analisar esta imagem"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-green-700" />
+            Analisar imagem
+          </button>
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onGenerateFoodReport(post);
+            }}
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
+            aria-label="Gerar relatório completo do alimento"
+            title="Gerar relatório completo"
+          >
+            <Download className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              setIsVerticalLayout((vertical) => !vertical);
+            }}
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
+            aria-label={isVerticalLayout ? 'Usar layout horizontal' : 'Usar layout vertical'}
+            title={isVerticalLayout ? 'Layout horizontal' : 'Layout vertical'}
+          >
+            {isVerticalLayout ? <PanelRight className="h-4 w-4" /> : <PanelTop className="h-4 w-4" />}
+          </button>
+          {!isFitnessMode && (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                setIsProductSummaryVisible(true);
+              }}
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
+              aria-label="Mostrar resumo do produto"
+              title="Resumo do produto"
+            >
+              <Info className="h-4 w-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              setIsPhotoExpanded((expanded) => !expanded);
+            }}
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
+            aria-label={isPhotoExpanded ? 'Recolher foto' : 'Expandir foto'}
+            title={isPhotoExpanded ? 'Recolher foto' : 'Expandir foto'}
+          >
+            {isPhotoExpanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          </button>
+        </div>
           {/* Left Food Photo */}
           {post.imageUrl && (
             <div
@@ -948,54 +1020,6 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
               }`}
             >
               <img src={post.imageUrl} alt={post.name} className="h-full w-full object-cover" />
-              <div className="absolute top-2 left-2 flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => onAnalyzePostImage(post)}
-                  className="flex items-center gap-1 rounded-full border border-white/40 bg-black/65 px-2.5 py-1 text-[10px] font-bold text-white backdrop-blur-xs hover:bg-black/80"
-                  aria-label="Analisar imagem com IA"
-                  title="Descrever e analisar esta imagem"
-                >
-                  <Sparkles className="h-3 w-3 text-green-300" />
-                  Analisar imagem
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onGenerateFoodReport(post)}
-                  className="flex h-7 w-7 items-center justify-center rounded-full border border-white/50 bg-black/65 text-white hover:bg-black/80"
-                  aria-label="Gerar relatório completo do alimento"
-                  title="Gerar relatório completo"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsVerticalLayout((vertical) => !vertical)}
-                className="absolute top-2 right-10 flex h-7 w-7 items-center justify-center rounded-full border border-white/50 bg-black/65 text-white hover:bg-black/80"
-                aria-label={isVerticalLayout ? 'Usar layout horizontal' : 'Usar layout vertical'}
-                title={isVerticalLayout ? 'Layout horizontal' : 'Layout vertical'}
-              >
-                {isVerticalLayout ? <PanelRight className="h-3.5 w-3.5" /> : <PanelTop className="h-3.5 w-3.5" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsProductSummaryVisible(true)}
-                className="absolute top-2 right-[72px] flex h-7 w-7 items-center justify-center rounded-full border border-white/50 bg-black/65 text-white hover:bg-black/80"
-                aria-label="Mostrar resumo do produto"
-                title="Resumo do produto"
-              >
-                <Info className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsPhotoExpanded((expanded) => !expanded)}
-                className="absolute top-2 right-2 flex h-7 w-7 items-center justify-center rounded-full border border-white/50 bg-black/65 text-white hover:bg-black/80"
-                aria-label={isPhotoExpanded ? 'Recolher foto' : 'Expandir foto'}
-                title={isPhotoExpanded ? 'Recolher foto' : 'Expandir foto'}
-              >
-                {isPhotoExpanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-              </button>
             </div>
           )}
 
@@ -1004,6 +1028,14 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
               isVerticalLayout ? '' : 'order-3'
             }`}
           >
+            {isFitnessMode && (
+              <FitnessNutritionPanel
+                post={post}
+                isEstimating={isEstimatingFitnessNutrition}
+                onEstimate={onRequestFitnessEstimate}
+                onRetry={(foodPost) => onLoadFoodData(foodPost, true)}
+              />
+            )}
             <div role="group" aria-label="Ingredientes do produto" className="space-y-1.5">
               {post.ingredients.slice(0, 3).map((ingredient) => (
                 <div key={ingredient} className="flex min-w-0 items-center gap-2 text-xs text-gray-800" title={ingredient}>

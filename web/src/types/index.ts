@@ -61,6 +61,7 @@ export interface FoodPost {
   authorId?: string;
   authorAvatarUrl?: string;
   postedTimeAgo: string;
+  createdAt?: string;
   imageUrl: string;
   nutritionTags: string[];
   ingredients: string[];
@@ -84,6 +85,17 @@ export interface FoodPost {
   foodDataMatches?: ExternalFoodRecord[];
   foodDataStatus?: 'loading' | 'loaded' | 'error';
   foodDataError?: string;
+}
+
+export interface FoodCalendarEntry {
+  id: string;
+  title: string;
+  createdAt: string;
+  imageUrl: string;
+  caloriesKcal?: number;
+  proteinG?: number;
+  carbohydratesG?: number;
+  fatG?: number;
 }
 
 export interface PersonalListItem {

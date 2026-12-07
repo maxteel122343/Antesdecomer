@@ -5,6 +5,8 @@ import {
   CheckCheck,
   Database,
   Download,
+  Dumbbell,
+  BookOpen,
   HeartPulse,
   Home,
   Info,
@@ -22,9 +24,11 @@ import {
 import type { ChatMessage, ExternalFoodRecord, FoodPost } from '../types';
 import { AI_ACTION_CREDIT_COST } from '../lib/supabase';
 import { searchFoodDatabasesWeb } from '../lib/foodDatabases';
+import { searchScientificStudies } from '../lib/scientificResearch';
+import type { ScientificStudy } from '../lib/scientificResearch';
 
-type FoodInfoTab = 'composition' | 'ingredients' | 'diseases' | 'chat' | 'data';
-type ResearchTab = Exclude<FoodInfoTab, 'chat' | 'data'>;
+type FoodInfoTab = 'composition' | 'ingredients' | 'diseases' | 'scientific' | 'coach' | 'chat' | 'data';
+type ResearchTab = Extract<FoodInfoTab, 'composition' | 'ingredients' | 'diseases'>;
 type ConversationTab = Exclude<FoodInfoTab, 'chat'>;
 type ApiSourceFilter = 'all' | ExternalFoodRecord['source'];
 type ChatHistoryTurn = { role: 'user' | 'assistant'; content: string };
@@ -32,12 +36,16 @@ const conversationTabTitles: Record<ConversationTab, string> = {
   composition: 'Composição',
   ingredients: 'Ingredientes',
   diseases: 'Doenças relacionadas',
+  scientific: 'Pesquisa científica',
+  coach: 'Coach Fitness',
   data: 'Dados da API'
 };
 const conversationTabPlaceholders: Record<ConversationTab, string> = {
   composition: 'Pergunte sobre a composição...',
   ingredients: 'Pergunte sobre nutrição, ingredientes ou preparo...',
   diseases: 'Pergunte sobre alergias e condições...',
+  scientific: 'Pergunte sobre estes estudos...',
+  coach: 'Pergunte sobre seus registros e treino...',
   data: 'Pergunte sobre os dados e a fonte...'
 };
 
@@ -104,6 +112,13 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
   const [isDownloadingReport, setIsDownloadingReport] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
   const [foodContextRemoved, setFoodContextRemoved] = useState(false);
+  const [scientificQuery, setScientificQuery] = useState(foodPost?.name || '');
+  const [scientificArticles, setScientificArticles] = useState<ScientificStudy[]>([]);
+  const [scientificLoading, setScientificLoading] = useState(false);
+  const [scientificError, setScientificError] = useState<string | null>(null);
+  const [scientificSummary, setScientificSummary] = useState<ChatMessage | null>(null);
+  const [scientificSummaryLoading, setScientificSummaryLoading] = useState(false);
+  const [scientificSummaryError, setScientificSummaryError] = useState<string | null>(null);
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const researchRequests = useRef(new Map<string, Promise<ChatMessage | null>>());
   const initializedFoodPostId = useRef<string | null>(null);
@@ -215,6 +230,71 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
     await searchApiRecords(query, apiSourceFilter);
   };
 
+  const buildScientificStudiesContext = (articles: ScientificStudy[]) => [
+    'Estudos retornados pela busca do Europe PMC. Cite os estudos pelo número entre colchetes e diferencie associação de causalidade; não extrapole além dos resumos disponíveis.',
+    ...articles.slice(0, 6).map((article, index) => [
+      `[${index + 1}] ${article.title}`,
+      `Autores: ${article.authors}. Periódico: ${article.journal}. Ano: ${article.year}.`,
+      `Resumo: ${article.abstract.slice(0, 900)}`
+    ].join(' ')),
+    'Se os estudos não responderem à pergunta ou tiverem limitações, deixe isso explícito. Não invente resultados nem referências.'
+  ].join('\n');
+
+  const handleScientificSearch = async (event?: React.FormEvent) => {
+    event?.preventDefault();
+    const post = currentFoodPost;
+    const query = scientificQuery.trim() || post?.name || '';
+    if (!post || !query || scientificLoading) return;
+
+    setScientificQuery(query);
+    setScientificLoading(true);
+    setScientificError(null);
+    setScientificArticles([]);
+    setScientificSummary(null);
+    setScientificSummaryError(null);
+    try {
+      const articles = await searchScientificStudies(query);
+      if (currentFoodPostId.current !== post.id) return;
+      setScientificArticles(articles);
+      if (!articles.length) setScientificError('Nenhum estudo correspondente foi encontrado no Europe PMC.');
+    } catch (error) {
+      if (currentFoodPostId.current === post.id) {
+        setScientificError(
+          error instanceof Error ? error.message : 'Não foi possível consultar os estudos científicos.'
+        );
+      }
+    } finally {
+      if (currentFoodPostId.current === post.id) setScientificLoading(false);
+    }
+  };
+
+  const handleScientificSummary = async () => {
+    const post = currentFoodPost;
+    if (!post || !scientificArticles.length || scientificSummaryLoading) return;
+
+    setScientificSummaryLoading(true);
+    setScientificSummaryError(null);
+    try {
+      const response = await onAskFoodChat(
+        post,
+        'Sintetize os estudos científicos listados, cite cada afirmação com o número do artigo entre colchetes, explique brevemente as limitações e não apresente isso como orientação médica individual.',
+        [
+          buildFoodFactsContext(post),
+          buildScientificStudiesContext(scientificArticles)
+        ].join('\n\n')
+      );
+      if (currentFoodPostId.current === post.id) setScientificSummary(response);
+    } catch (error) {
+      if (currentFoodPostId.current === post.id) {
+        setScientificSummaryError(
+          error instanceof Error ? error.message : 'Não foi possível sintetizar os estudos com IA.'
+        );
+      }
+    } finally {
+      if (currentFoodPostId.current === post.id) setScientificSummaryLoading(false);
+    }
+  };
+
   const useApiRecordInChat = (record: ExternalFoodRecord) => {
     if (!currentFoodPost) return;
     const matchKey = `${record.source}:${record.externalId}`;
@@ -312,6 +392,11 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
   const selectTab = (tab: FoodInfoTab) => {
     setActiveTab(tab);
     if (!currentFoodPost || tab === 'chat') return;
+    if (tab === 'scientific') {
+      if (!scientificArticles.length && !scientificLoading) void handleScientificSearch();
+      return;
+    }
+    if (tab === 'coach') return;
     if (tab === 'data') {
       if (currentFoodPost.foodDataStatus === 'error') void onLoadFoodData(currentFoodPost, true);
       else if (currentFoodPost.foodDataStatus !== 'loaded' && currentFoodPost.foodDataStatus !== 'loading') {
@@ -332,7 +417,12 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
     if (!post || !question || tabConversationLoading[tab]) return;
 
     const previousMessages = tabConversations[tab] || [];
-    const initialResearchResult = tab === 'data' ? undefined : researchResults[tab];
+    const initialResearchResult =
+      tab === 'scientific'
+        ? scientificSummary
+        : tab === 'coach' || tab === 'data'
+          ? undefined
+          : researchResults[tab];
     const history: ChatHistoryTurn[] = [
       ...(initialResearchResult
         ? [{ role: 'assistant' as const, content: initialResearchResult.text }]
@@ -358,10 +448,20 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
     setTabConversationErrors((current) => ({ ...current, [tab]: undefined }));
 
     try {
+      const sectionPrompt =
+        tab === 'coach'
+          ? `Coach Fitness: use os registros do calendário como publicações, não como consumo confirmado. Não presuma porções, metas ou necessidades pessoais que não foram informadas. Responda à pergunta: ${question}`
+          : tab === 'scientific'
+            ? `Pesquisa científica: responda usando os artigos exibidos, cite-os por número entre colchetes e reconheça quando a evidência for insuficiente. Pergunta: ${question}`
+            : `Seção: ${conversationTabTitles[tab]}. Responda objetivamente à pergunta: ${question}`;
+      const questionFactsContext = [
+        buildFoodFactsContext(post),
+        tab === 'scientific' ? buildScientificStudiesContext(scientificArticles) : ''
+      ].filter(Boolean).join('\n\n');
       const response = await onAskFoodChat(
         post,
-        `Seção: ${conversationTabTitles[tab]}. Responda objetivamente à pergunta: ${question}`,
-        buildFoodFactsContext(post),
+        sectionPrompt,
+        questionFactsContext,
         null,
         history
       );
@@ -429,6 +529,13 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
       setApiSearchError(null);
       setHasSearchedApi(false);
       setReportError(null);
+      setScientificQuery('');
+      setScientificArticles([]);
+      setScientificLoading(false);
+      setScientificError(null);
+      setScientificSummary(null);
+      setScientificSummaryLoading(false);
+      setScientificSummaryError(null);
       return;
     }
     if (initializedFoodPostId.current === foodPost.id) return;
@@ -448,6 +555,13 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
     setHasSearchedApi(false);
     setChatContextOverride(null);
     setReportError(null);
+    setScientificQuery(foodPost.name);
+    setScientificArticles([]);
+    setScientificLoading(false);
+    setScientificError(null);
+    setScientificSummary(null);
+    setScientificSummaryLoading(false);
+    setScientificSummaryError(null);
     setFoodContextRemoved(false);
     if (!autoResearchOnOpen) return;
     if (initialTab === 'ingredients') void runFoodResearch(initialTab, foodPost);
@@ -629,6 +743,147 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
       <div ref={listEndRef} />
     </div>
   );
+
+  const renderScientificPanel = () => {
+    if (!currentFoodPost) return null;
+    return (
+      <div className="space-y-3 p-3.5">
+        <div>
+          <h3 className="text-sm font-bold text-gray-900">Pesquisa científica</h3>
+          <p className="mt-0.5 text-xs text-gray-500">
+            Busque estudos do Europe PMC para um alimento ou tema. A consulta é gratuita; síntese com IA é opcional.
+          </p>
+        </div>
+        <form onSubmit={(event) => void handleScientificSearch(event)} className="flex gap-2">
+          <input
+            type="search"
+            value={scientificQuery}
+            onChange={(event) => setScientificQuery(event.target.value)}
+            maxLength={120}
+            aria-label="Tema da pesquisa científica"
+            placeholder="Alimento ou tema"
+            className="min-w-0 flex-1 rounded-xl border border-gray-200 px-3 py-2 text-xs outline-none focus:border-green-600"
+          />
+          <button
+            type="submit"
+            disabled={scientificLoading || !scientificQuery.trim()}
+            className="shrink-0 rounded-xl bg-green-700 px-3 py-2 text-xs font-bold text-white hover:bg-green-800 disabled:opacity-50"
+          >
+            {scientificLoading ? 'Buscando...' : 'Buscar'}
+          </button>
+        </form>
+
+        {scientificLoading && (
+          <p role="status" className="rounded-xl bg-green-50 p-3 text-xs text-green-800">
+            Consultando estudos no Europe PMC...
+          </p>
+        )}
+        {scientificError && (
+          <div
+            role={scientificArticles.length ? 'status' : 'alert'}
+            className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"
+          >
+            {scientificError}
+          </div>
+        )}
+
+        {scientificArticles.map((article, index) => (
+          <article key={article.id} className="rounded-xl border border-gray-200 bg-white p-3">
+            <p className="text-[10px] font-bold uppercase tracking-wide text-green-800">
+              Estudo {index + 1} · {article.year}
+            </p>
+            <h4 className="mt-1 text-xs font-bold leading-relaxed text-gray-900">{article.title}</h4>
+            <p className="mt-1 text-[10px] leading-relaxed text-gray-500">
+              {article.authors} · {article.journal}
+            </p>
+            <p className="mt-2 line-clamp-5 text-xs leading-relaxed text-gray-700">{article.abstract}</p>
+            <a
+              href={article.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-2 inline-flex text-xs font-bold text-green-800 underline"
+            >
+              Ver artigo na fonte
+            </a>
+          </article>
+        ))}
+
+        {scientificArticles.length > 0 && (
+          <div className="rounded-xl border border-green-100 bg-green-50 p-3">
+            <p className="text-[10px] leading-relaxed text-green-900">
+              Os resultados são referências científicas, não diagnóstico nem orientação médica individual.
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleScientificSummary()}
+              disabled={scientificSummaryLoading}
+              className="mt-2 w-full rounded-lg bg-green-700 px-3 py-2 text-xs font-bold text-white hover:bg-green-800 disabled:opacity-50"
+            >
+              {scientificSummaryLoading
+                ? 'Preparando síntese...'
+                : `Sintetizar estudos com IA · ${AI_ACTION_CREDIT_COST} créditos`}
+            </button>
+          </div>
+        )}
+
+        {scientificSummaryError && (
+          <p role="alert" className="rounded-xl bg-red-50 p-3 text-xs text-red-700">
+            {scientificSummaryError}
+          </p>
+        )}
+        {scientificSummary && (
+          <article className="rounded-xl border border-green-200 bg-white p-3.5">
+            <h4 className="flex items-center gap-1.5 text-xs font-bold text-green-800">
+              <BookOpen className="h-4 w-4" />
+              Síntese da Nutrita · confira as citações numeradas
+            </h4>
+            <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-gray-800">
+              {scientificSummary.text}
+            </p>
+          </article>
+        )}
+        {renderTabConversation('scientific')}
+      </div>
+    );
+  };
+
+  const renderCoachPanel = () => {
+    if (!currentFoodPost) return null;
+    const coachSuggestions = [
+      'Revise meus posts dos últimos 7 dias e diga quais informações faltam para avaliar minha alimentação em relação ao treino.',
+      'Sugira uma opção simples de pré-treino com base nos alimentos registrados, sem presumir que eu os consumi.',
+      'Quais dados nutricionais devo registrar para receber uma orientação de treino mais precisa?'
+    ];
+    return (
+      <div className="space-y-3 p-3.5">
+        <div className="rounded-xl border border-green-100 bg-green-50 p-3">
+          <h3 className="flex items-center gap-1.5 text-sm font-bold text-green-900">
+            <Dumbbell className="h-4 w-4" />
+            Coach Fitness alimentar
+          </h3>
+          <p className="mt-1 text-xs leading-relaxed text-green-900">
+            A Nutrita pode considerar seus posts recentes do calendário como contexto. Publicar um alimento não confirma que você o consumiu; informe porções, horários ou objetivos quando quiser uma análise mais individualizada.
+          </p>
+        </div>
+        <div className="space-y-2">
+          {coachSuggestions.map((suggestion) => (
+            <button
+              key={suggestion}
+              type="button"
+              onClick={() => setTabDrafts((current) => ({ ...current, coach: suggestion }))}
+              className="w-full rounded-xl border border-gray-200 bg-white p-3 text-left text-xs leading-relaxed text-gray-700 hover:border-green-300 hover:bg-green-50"
+            >
+              {suggestion}
+            </button>
+          ))}
+        </div>
+        <p className="text-[10px] leading-relaxed text-gray-400">
+          Sugestões gerais não substituem o acompanhamento de nutricionista ou profissional de educação física.
+        </p>
+        {renderTabConversation('coach')}
+      </div>
+    );
+  };
 
   const renderApiData = () => {
     if (!currentFoodPost) return null;
@@ -1069,13 +1324,15 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
             </div>
             <nav
               role="tablist"
-              aria-label="Informações do alimento e conversa"
-              className="grid shrink-0 grid-cols-5 border-b border-gray-200 bg-white"
+              aria-label="Informações, pesquisa e coach alimentar"
+              className="grid shrink-0 grid-cols-7 border-b border-gray-200 bg-white"
             >
               {([
                 ['composition', 'Composição', Sparkles],
                 ['ingredients', 'Ingredientes', Leaf],
                 ['diseases', 'Doenças', HeartPulse],
+                ['scientific', 'Pesquisa', BookOpen],
+                ['coach', 'Fitness', Dumbbell],
                 ['chat', 'Chat', MessageCircle],
                 ['data', 'Dados', Database]
               ] as const).map(([tab, label, Icon]) => (
@@ -1084,8 +1341,24 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
                   type="button"
                   role="tab"
                   aria-selected={activeTab === tab}
-                  aria-label={tab === 'diseases' ? 'Doenças relacionadas' : label}
-                  title={tab === 'diseases' ? 'Doenças relacionadas' : label}
+                  aria-label={
+                    tab === 'diseases'
+                      ? 'Doenças relacionadas'
+                      : tab === 'scientific'
+                        ? 'Pesquisa científica'
+                        : tab === 'coach'
+                          ? 'Coach Fitness'
+                          : label
+                  }
+                  title={
+                    tab === 'diseases'
+                      ? 'Doenças relacionadas'
+                      : tab === 'scientific'
+                        ? 'Pesquisa científica'
+                        : tab === 'coach'
+                          ? 'Coach Fitness'
+                          : label
+                  }
                   onClick={() => selectTab(tab)}
                   className={`flex min-w-0 flex-col items-center justify-center gap-1 border-r border-gray-100 px-0.5 py-2 text-[9px] font-semibold ${
                     activeTab === tab ? 'text-green-800' : 'text-gray-500'
@@ -1200,6 +1473,10 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
           </div>
         ) : activeTab === 'data' ? (
           <div className="min-h-0 flex-1 overflow-y-auto">{renderApiData()}</div>
+        ) : activeTab === 'scientific' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto">{renderScientificPanel()}</div>
+        ) : activeTab === 'coach' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto">{renderCoachPanel()}</div>
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto">
             {renderResearchPanel(activeTab, activeTab === 'composition'

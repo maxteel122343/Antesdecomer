@@ -4,6 +4,7 @@ import type {
   CreditPackage,
   DecisionType,
   FoodComment,
+  FoodCalendarEntry,
   FitnessNutritionData,
   FoodPost,
   PixPaymentState,
@@ -174,6 +175,7 @@ export async function saveFoodScanPost(post: FoodPost, user: User | null): Promi
 
   const { error } = await supabase.from('food_scans').insert({
     id: post.communityPostId,
+    created_at: post.createdAt || new Date().toISOString(),
     user_id: user.id,
     food_id: post.id,
     detected_name: post.detectedName || post.name,
@@ -253,6 +255,7 @@ export async function fetchRemoteFoodPosts(limit = 15): Promise<FoodPost[]> {
       authorId: row.user_id ?? undefined,
       authorAvatarUrl: row.author_avatar_url ?? undefined,
       postedTimeAgo: 'recente',
+      createdAt: row.created_at ? String(row.created_at) : undefined,
       imageUrl: row.image_url || '',
       nutritionTags: row.nutrition_tags || [],
       ingredients: row.detected_ingredients || [],
@@ -276,6 +279,54 @@ export async function fetchRemoteFoodPosts(limit = 15): Promise<FoodPost[]> {
       comments: []
     };
   });
+}
+
+export async function fetchFoodCalendarEntries(userId: string): Promise<FoodCalendarEntry[]> {
+  if (!supabase) throw new Error('Supabase não está configurado.');
+  if (!userId) throw new Error('Entre na sua conta para carregar o calendário.');
+
+  const entries: FoodCalendarEntry[] = [];
+  const pageSize = 1000;
+  let offset = 0;
+
+  while (true) {
+    const { data, error } = await supabase
+      .from('food_scans')
+      .select('id, user_title, detected_name, created_at, image_url, calories_kcal, protein_g, carbohydrates_g, fat_g')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .range(offset, offset + pageSize - 1);
+    if (error) throw error;
+
+    const rows = data || [];
+    for (const row of rows) {
+      const createdAt = row.created_at ? String(row.created_at) : '';
+      if (!createdAt || !Number.isFinite(Date.parse(createdAt))) {
+        throw new Error('Um post do calendário está sem uma data de publicação válida.');
+      }
+      const numericValue = (value: unknown): number | undefined => {
+        if (value === null || value === undefined || value === '') return undefined;
+        const parsed = Number(value);
+        return Number.isFinite(parsed) ? parsed : undefined;
+      };
+
+      entries.push({
+        id: String(row.id),
+        title: String(row.user_title || row.detected_name || 'Alimento'),
+        createdAt,
+        imageUrl: String(row.image_url || ''),
+        caloriesKcal: numericValue(row.calories_kcal),
+        proteinG: numericValue(row.protein_g),
+        carbohydratesG: numericValue(row.carbohydrates_g),
+        fatG: numericValue(row.fat_g)
+      });
+    }
+
+    if (rows.length < pageSize) break;
+    offset += pageSize;
+  }
+
+  return entries;
 }
 
 export async function deleteFoodScanPost(postId: string): Promise<string | null> {
