@@ -20,7 +20,7 @@ import {
 import type { User } from '@supabase/supabase-js';
 import type { ExternalFoodRecord, PersonalListItem } from '../types';
 import { signInWeb, signOutWeb, signUpWeb, uploadProfileAvatar } from '../lib/supabase';
-import { searchFoodDatabasesWeb } from '../lib/foodDatabases';
+import { lookupFoodByBarcodeWeb, searchFoodDatabasesWeb } from '../lib/foodDatabases';
 
 export const AuthModal: React.FC<{
   user: User | null;
@@ -189,6 +189,7 @@ export const ScannerModal: React.FC<{
   onOpenHistory: () => void;
   onOpenProfile: () => void;
   onOpenFoodDb: () => void;
+  onBarcodeDetected: (barcode: string) => void;
   onOpenNutritionChat: () => void;
   onOpenChatAi: () => void;
   onClose: () => void;
@@ -197,6 +198,7 @@ export const ScannerModal: React.FC<{
   onOpenHistory,
   onOpenProfile,
   onOpenFoodDb,
+  onBarcodeDetected,
   onOpenNutritionChat,
   onOpenChatAi,
   onClose
@@ -206,6 +208,14 @@ export const ScannerModal: React.FC<{
   const [cameraErr, setCameraErr] = useState<string | null>(null);
   const [flashOn, setFlashOn] = useState(false);
   const [tipOpen, setTipOpen] = useState(false);
+  const [barcodeMode, setBarcodeMode] = useState(false);
+  const [manualBarcode, setManualBarcode] = useState('');
+  const [barcodeError, setBarcodeError] = useState<string | null>(null);
+  const onBarcodeDetectedRef = useRef(onBarcodeDetected);
+
+  useEffect(() => {
+    onBarcodeDetectedRef.current = onBarcodeDetected;
+  }, [onBarcodeDetected]);
 
   useEffect(() => {
     let stream: MediaStream | null = null;
@@ -230,6 +240,68 @@ export const ScannerModal: React.FC<{
       stream?.getTracks().forEach((t) => t.stop());
     };
   }, []);
+
+  useEffect(() => {
+    if (!barcodeMode || !cameraReady) return;
+    const video = videoRef.current;
+    const BarcodeDetector = window.BarcodeDetector;
+    if (!video || !BarcodeDetector) {
+      setBarcodeError('Leitura automática indisponível neste navegador. Digite o código abaixo.');
+      return;
+    }
+
+    let detectBarcode: (source: HTMLVideoElement) => Promise<{ rawValue: string }[]>;
+    try {
+      const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] });
+      detectBarcode = (source) => detector.detect(source);
+    } catch {
+      setBarcodeError('Leitura automática indisponível neste navegador. Digite o código abaixo.');
+      return;
+    }
+
+    let stopped = false;
+    let detecting = false;
+    let animationFrame = 0;
+    const scanFrame = async () => {
+      if (stopped) return;
+      if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !detecting) {
+        detecting = true;
+        try {
+          const detected = await detectBarcode(video);
+          const code = detected[0]?.rawValue;
+          if (code) {
+            stopped = true;
+            onBarcodeDetectedRef.current(code);
+            return;
+          }
+        } catch {
+          setBarcodeError('Não foi possível ler o código pela câmera. Digite o código abaixo.');
+          stopped = true;
+          return;
+        } finally {
+          detecting = false;
+        }
+      }
+      animationFrame = requestAnimationFrame(scanFrame);
+    };
+
+    setBarcodeError(null);
+    animationFrame = requestAnimationFrame(scanFrame);
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(animationFrame);
+    };
+  }, [barcodeMode, cameraReady]);
+
+  const submitManualBarcode = (event: React.FormEvent) => {
+    event.preventDefault();
+    const digits = manualBarcode.replace(/\D/g, '');
+    if (!/^\d{8,14}$/.test(digits)) {
+      setBarcodeError('Digite um código de barras válido, com 8 a 14 dígitos.');
+      return;
+    }
+    onBarcodeDetectedRef.current(digits);
+  };
 
   const captureFromVideo = () => {
     const video = videoRef.current;
@@ -310,8 +382,10 @@ export const ScannerModal: React.FC<{
                 {cameraErr}
               </p>
             ) : (
-              <p className="self-center rounded-full bg-black/55 px-3 py-1 text-[11px] text-white/85">
-                Identificação automática de ingredientes
+              <p className="self-center rounded-full bg-black/55 px-3 py-1 text-center text-[11px] text-white/85">
+                {barcodeMode
+                  ? 'Aponte a câmera para o código de barras'
+                  : 'Identificação automática de ingredientes'}
               </p>
             )}
           </div>
@@ -325,8 +399,8 @@ export const ScannerModal: React.FC<{
             </p>
           )}
 
-          {/* 4 Quick Circle Actions */}
-          <div className="grid grid-cols-4 px-6 text-center text-[11px]">
+          {/* Quick Circle Actions */}
+          <div className="grid grid-cols-5 px-3 text-center text-[10px]">
             <label className="flex cursor-pointer flex-col items-center gap-1">
               <span className="flex h-11 w-11 items-center justify-center rounded-full bg-white/15 hover:bg-white/25">
                 <Image className="h-5 w-5" />
@@ -353,6 +427,19 @@ export const ScannerModal: React.FC<{
             </button>
             <button
               onClick={() => {
+                setBarcodeError(null);
+                setBarcodeMode((enabled) => !enabled);
+              }}
+              aria-pressed={barcodeMode}
+              className="flex flex-col items-center gap-1"
+            >
+              <span className={`flex h-11 w-11 items-center justify-center rounded-full ${barcodeMode ? 'bg-green-600' : 'bg-white/15 hover:bg-white/25'}`}>
+                <QrCode className="h-5 w-5" />
+              </span>
+              <span>Código</span>
+            </button>
+            <button
+              onClick={() => {
                 onClose();
                 onOpenNutritionChat();
               }}
@@ -376,6 +463,28 @@ export const ScannerModal: React.FC<{
               <span>Histórico</span>
             </button>
           </div>
+
+          {barcodeMode && (
+            <form onSubmit={submitManualBarcode} className="mx-4 space-y-1.5 rounded-xl bg-black/75 p-2.5">
+              <div className="flex gap-2">
+                <input
+                  value={manualBarcode}
+                  onChange={(event) => {
+                    setManualBarcode(event.target.value);
+                    setBarcodeError(null);
+                  }}
+                  inputMode="numeric"
+                  placeholder="Ou digite o código (EAN/UPC)"
+                  className="min-w-0 flex-1 rounded-lg border border-white/30 bg-white/10 px-2.5 py-2 text-xs text-white placeholder:text-white/60"
+                  aria-label="Código de barras do alimento"
+                />
+                <button type="submit" className="rounded-lg bg-green-600 px-3 text-xs font-bold text-white">
+                  Buscar
+                </button>
+              </div>
+              {barcodeError && <p role="status" className="text-[10px] text-amber-200">{barcodeError}</p>}
+            </form>
+          )}
 
           {/* Shutter Row */}
           <div className="flex items-center justify-evenly px-4">
@@ -531,9 +640,11 @@ export const PersonalListsModal: React.FC<{
 
 export const FoodDbSearchModal: React.FC<{
   onSelectRecord: (rec: ExternalFoodRecord, imageFile?: File) => void | Promise<void>;
+  onAnalyzeRecipe: (rec: ExternalFoodRecord) => void;
   onClose: () => void;
-}> = ({ onSelectRecord, onClose }) => {
-  const [query, setQuery] = useState('cheeseburger');
+  initialBarcode?: string | null;
+}> = ({ onSelectRecord, onAnalyzeRecipe, onClose, initialBarcode }) => {
+  const [query, setQuery] = useState(initialBarcode || 'cheeseburger');
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<ExternalFoodRecord[]>([]);
   const [sourceFilter, setSourceFilter] = useState<'all' | ExternalFoodRecord['source']>('all');
@@ -570,12 +681,32 @@ export const FoodDbSearchModal: React.FC<{
       setLoading(false);
     }
   };
+  const runBarcodeSearch = async (code: string) => {
+    setLoading(true);
+    setSearchError(null);
+    setSourceFilter('Open Food Facts');
+    try {
+      const record = await lookupFoodByBarcodeWeb(code);
+      setResults([record]);
+    } catch (error) {
+      setResults([]);
+      setSearchError(
+        error instanceof Error ? error.message : 'Não foi possível consultar este código na Open Food Facts.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
   const filteredResults = results.filter(
     (result) => sourceFilter === 'all' || result.source === sourceFilter
-  );
+  ).slice(0, 50);
 
   useEffect(() => {
-    runSearch('cheeseburger');
+    if (initialBarcode) {
+      void runBarcodeSearch(initialBarcode);
+    } else {
+      void runSearch('cheeseburger');
+    }
   }, []);
 
   const handleSearch = async (e: React.FormEvent) => {
@@ -616,6 +747,15 @@ export const FoodDbSearchModal: React.FC<{
               <Search className="h-4 w-4" />
             </button>
           </div>
+          <button
+            type="button"
+            onClick={() => void runBarcodeSearch(query)}
+            disabled={loading}
+            className="flex items-center gap-1.5 rounded-lg border border-green-200 px-2.5 py-1.5 text-xs font-semibold text-green-800 hover:bg-green-50 disabled:opacity-50"
+          >
+            <QrCode className="h-3.5 w-3.5" />
+            Buscar código de barras
+          </button>
           <label className="flex items-center justify-between gap-2 text-xs text-gray-600">
             Mostrar resultados de
             <select
@@ -655,22 +795,37 @@ export const FoodDbSearchModal: React.FC<{
         <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
           {loading && <p className="py-8 text-center text-sm text-gray-500">Consultando bases...</p>}
           {searchError && <p role="alert" className="rounded-xl bg-red-50 p-3 text-xs text-red-700">{searchError}</p>}
+          {!loading && !searchError && filteredResults.length > 0 && (
+            <p className="text-[10px] text-gray-500">
+              {filteredResults.length} opções · resultados com imagem aparecem primeiro
+            </p>
+          )}
           {!loading && !searchError && filteredResults.length === 0 && (
             <p className="py-6 text-center text-sm text-gray-500">Nenhum resultado para esta fonte.</p>
           )}
           {!loading &&
             filteredResults.map((r) => (
-              <button
+              <div
                 key={`${r.source}_${r.externalId}`}
-                onClick={() => {
-                  void onSelectRecord(r, postImage || undefined);
-                  onClose();
-                }}
-                className="w-full rounded-xl border border-gray-200 p-3 text-left hover:bg-gray-50"
+                className="rounded-xl border border-gray-200 p-3"
               >
-                <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void onSelectRecord(r, postImage || undefined);
+                    onClose();
+                  }}
+                  className="w-full text-left"
+                  aria-label={`Adicionar ${r.name} ao post`}
+                >
+                  <div className="flex items-center gap-3">
                   {r.imageUrl && (
                     <img src={r.imageUrl} alt="" className="h-14 w-14 shrink-0 rounded-lg object-cover" />
+                  )}
+                  {!r.imageUrl && (
+                    <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-gray-100 text-center text-[9px] font-semibold text-gray-500">
+                      Sem imagem
+                    </span>
                   )}
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
@@ -684,11 +839,104 @@ export const FoodDbSearchModal: React.FC<{
                       {r.brand} · {r.caloriesPer100g ?? '-'} kcal/100g · Sódio {r.sodiumMgPer100g ?? '-'} mg
                     </p>
                   </div>
-                </div>
-              </button>
+                  </div>
+                </button>
+                {!r.imageUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAnalyzeRecipe(r);
+                      onClose();
+                    }}
+                    className="mt-2 w-full rounded-lg border border-green-700 px-3 py-2 text-xs font-bold text-green-800 hover:bg-green-50"
+                  >
+                    Analisar receita no chat
+                  </button>
+                )}
+              </div>
             ))}
         </div>
       </div>
+    </div>
+  );
+};
+
+export const FoodPostComposerModal: React.FC<{
+  imageUrl: string;
+  initialTitle: string;
+  initialDescription: string;
+  isPublishing: boolean;
+  onPublish: (title: string, description: string) => Promise<void>;
+  onClose: () => void;
+}> = ({ imageUrl, initialTitle, initialDescription, isPublishing, onPublish, onClose }) => {
+  const [title, setTitle] = useState(initialTitle);
+  const [description, setDescription] = useState(initialDescription);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!title.trim() || !description.trim()) {
+      setError('Preencha o título e a descrição do alimento.');
+      return;
+    }
+
+    setError(null);
+    try {
+      await onPublish(title.trim(), description.trim());
+    } catch (publishError) {
+      setError(publishError instanceof Error ? publishError.message : 'Não foi possível publicar.');
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/55 p-4">
+      <form onSubmit={submit} className="w-full max-w-md space-y-4 rounded-2xl bg-white p-5 shadow-xl">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-bold text-gray-900">Descreva seu alimento</h2>
+            <p className="mt-1 text-xs text-gray-500">
+              Essas informações ajudam a encontrar posts e alimentos parecidos.
+            </p>
+          </div>
+          <button type="button" onClick={onClose} className="rounded-full p-1.5 hover:bg-gray-100" aria-label="Fechar">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        {imageUrl && (
+          <img src={imageUrl} alt="Prévia do post" className="max-h-48 w-full rounded-xl bg-gray-50 object-contain" />
+        )}
+        <label className="block text-xs font-semibold text-gray-700">
+          Título
+          <input
+            autoFocus
+            maxLength={120}
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            className="mt-1.5 w-full rounded-xl border border-gray-300 px-3 py-2.5 text-sm font-normal text-gray-900 outline-none focus:border-green-700"
+            placeholder="Ex.: Feijão-preto com abóbora"
+          />
+        </label>
+        <label className="block text-xs font-semibold text-gray-700">
+          Descrição
+          <textarea
+            maxLength={1200}
+            rows={4}
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+            className="mt-1.5 w-full resize-y rounded-xl border border-gray-300 px-3 py-2.5 text-sm font-normal text-gray-900 outline-none focus:border-green-700"
+            placeholder="Conte o que você sabe sobre o alimento, ingredientes e preparo."
+          />
+        </label>
+        {error && <p role="alert" className="rounded-lg bg-red-50 p-2.5 text-xs text-red-700">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={onClose} disabled={isPublishing} className="rounded-xl px-4 py-2 text-sm font-semibold text-gray-600 hover:bg-gray-100">
+            Cancelar
+          </button>
+          <button type="submit" disabled={isPublishing} className="rounded-xl bg-green-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-60">
+            {isPublishing ? 'Publicando…' : 'Publicar'}
+          </button>
+        </div>
+      </form>
     </div>
   );
 };

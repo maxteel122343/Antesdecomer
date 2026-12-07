@@ -15,6 +15,7 @@ type OpenFoodFactsProduct = {
 };
 
 type OpenFoodFactsResponse = { products?: OpenFoodFactsProduct[] };
+type OpenFoodFactsProductResponse = { status?: number; product?: OpenFoodFactsProduct };
 type FoodDataSourceFilter = 'all' | ExternalFoodRecord['source'];
 
 type UsdaNutrient = {
@@ -96,6 +97,69 @@ function relevanceScore(query: string, record: ExternalFoodRecord): number {
   return score;
 }
 
+function mapOpenFoodFactsProduct(product: OpenFoodFactsProduct): ExternalFoodRecord | null {
+  const name = product.product_name_pt || product.product_name;
+  if (!name) return null;
+
+  const nutrients = product.nutriments || {};
+  const sodiumGrams = numberOrUndefined(nutrients.sodium_100g);
+  const nutritionTags: string[] = [];
+  if ((sodiumGrams ?? 0) >= 0.6) nutritionTags.push('Alto em sódio');
+  if ((numberOrUndefined(nutrients['saturated-fat_100g']) ?? 0) >= 5) {
+    nutritionTags.push('Gordura saturada');
+  }
+  if ((numberOrUndefined(nutrients['energy-kcal_100g']) ?? 0) >= 300) {
+    nutritionTags.push('Calorias elevadas');
+  }
+
+  return {
+    source: 'Open Food Facts',
+    externalId: String(product.code || name),
+    name,
+    brand: product.brands || 'Open Food Facts',
+    quantity: product.quantity,
+    ingredients: String(product.ingredients_text_pt || product.ingredients_text || '')
+      .split(/[,;]/)
+      .map((ingredient) => ingredient.trim())
+      .filter(Boolean)
+      .slice(0, 20),
+    allergens: (product.allergens_tags || []).map((allergen) =>
+      allergen.split(':').pop()?.replace(/-/g, ' ') || allergen
+    ),
+    nutritionTags,
+    caloriesPer100g: numberOrUndefined(nutrients['energy-kcal_100g']),
+    proteinGPer100g: numberOrUndefined(nutrients.proteins_100g),
+    carbohydratesGPer100g: numberOrUndefined(nutrients.carbohydrates_100g),
+    fatGPer100g: numberOrUndefined(nutrients.fat_100g),
+    saturatedFatGPer100g: numberOrUndefined(nutrients['saturated-fat_100g']),
+    sugarsGPer100g: numberOrUndefined(nutrients.sugars_100g),
+    fiberGPer100g: numberOrUndefined(nutrients.fiber_100g),
+    sodiumMgPer100g: sodiumGrams === undefined ? undefined : Math.round(sodiumGrams * 1000),
+    nutriScore: product.nutriscore_grade ? product.nutriscore_grade.toUpperCase() : undefined,
+    imageUrl: product.image_front_small_url
+  };
+}
+
+export async function lookupFoodByBarcodeWeb(barcode: string): Promise<ExternalFoodRecord> {
+  const digits = barcode.replace(/\D/g, '');
+  if (!/^\d{8,14}$/.test(digits)) {
+    throw new Error('Digite um código de barras válido, com 8 a 14 dígitos.');
+  }
+
+  const fields =
+    'code,product_name,product_name_pt,brands,quantity,ingredients_text,ingredients_text_pt,' +
+    'allergens_tags,nutriscore_grade,image_front_small_url,nutriments';
+  const url = `https://world.openfoodfacts.org/api/v2/product/${digits}?fields=${fields}`;
+  const response = await fetchJson<OpenFoodFactsProductResponse>(url);
+  if (response.status !== 1 || !response.product) {
+    throw new Error('Este código não foi encontrado na Open Food Facts.');
+  }
+
+  const record = mapOpenFoodFactsProduct(response.product);
+  if (!record) throw new Error('O produto não possui um nome válido na Open Food Facts.');
+  return record;
+}
+
 export async function searchFoodDatabasesWeb(
   query: string,
   sourceFilter: FoodDataSourceFilter = 'all'
@@ -107,9 +171,9 @@ export async function searchFoodDatabasesWeb(
   const usdaQuery = getUsdaSearchQuery(trimmedQuery);
   const offUrl =
     `https://world.openfoodfacts.org/api/v2/search?search_terms=${encodedQuery}` +
-    '&page_size=5&fields=code,product_name,product_name_pt,brands,quantity,ingredients_text,' +
+    '&page_size=50&fields=code,product_name,product_name_pt,brands,quantity,ingredients_text,' +
     'ingredients_text_pt,allergens_tags,nutriscore_grade,image_front_small_url,nutriments';
-  const usdaUrl = `/api/usda?query=${encodeURIComponent(usdaQuery)}&pageSize=5`;
+  const usdaUrl = `/api/usda?query=${encodeURIComponent(usdaQuery)}&pageSize=50`;
 
   const [offResult, usdaResult] = await Promise.allSettled([
     sourceFilter === 'USDA FoodData'
@@ -135,51 +199,8 @@ export async function searchFoodDatabasesWeb(
 
   if (offResult.status === 'fulfilled' && Array.isArray(offResult.value.products)) {
     for (const product of offResult.value.products) {
-      const name = product.product_name_pt || product.product_name;
-      if (!name) continue;
-
-      const nutrients = product.nutriments || {};
-      const sodiumGrams = numberOrUndefined(nutrients.sodium_100g);
-      const nutritionTags: string[] = [];
-      if ((sodiumGrams ?? 0) >= 0.6) nutritionTags.push('Alto em sódio');
-      if ((numberOrUndefined(nutrients['saturated-fat_100g']) ?? 0) >= 5) {
-        nutritionTags.push('Gordura saturada');
-      }
-      if ((numberOrUndefined(nutrients['energy-kcal_100g']) ?? 0) >= 300) {
-        nutritionTags.push('Calorias elevadas');
-      }
-
-      records.push({
-        record: {
-          source: 'Open Food Facts',
-          externalId: String(product.code || name),
-          name,
-          brand: product.brands || 'Open Food Facts',
-          quantity: product.quantity,
-          ingredients: String(product.ingredients_text_pt || product.ingredients_text || '')
-            .split(/[,;]/)
-            .map((ingredient) => ingredient.trim())
-            .filter(Boolean)
-            .slice(0, 20),
-          allergens: (product.allergens_tags || []).map((allergen) =>
-            allergen.split(':').pop()?.replace(/-/g, ' ') || allergen
-          ),
-          nutritionTags,
-          caloriesPer100g: numberOrUndefined(nutrients['energy-kcal_100g']),
-          proteinGPer100g: numberOrUndefined(nutrients.proteins_100g),
-          carbohydratesGPer100g: numberOrUndefined(nutrients.carbohydrates_100g),
-          fatGPer100g: numberOrUndefined(nutrients.fat_100g),
-          saturatedFatGPer100g: numberOrUndefined(nutrients['saturated-fat_100g']),
-          sugarsGPer100g: numberOrUndefined(nutrients.sugars_100g),
-          fiberGPer100g: numberOrUndefined(nutrients.fiber_100g),
-          sodiumMgPer100g: sodiumGrams === undefined ? undefined : Math.round(sodiumGrams * 1000),
-          nutriScore: product.nutriscore_grade
-            ? product.nutriscore_grade.toUpperCase()
-            : undefined,
-          imageUrl: product.image_front_small_url
-        },
-        query: trimmedQuery
-      });
+      const record = mapOpenFoodFactsProduct(product);
+      if (record) records.push({ record, query: trimmedQuery });
     }
   }
 
@@ -221,7 +242,12 @@ export async function searchFoodDatabasesWeb(
 
   return records
     .map(({ record, query }) => ({ record, score: relevanceScore(query, record) }))
-    .filter(({ score }) => score >= 8)
-    .sort((a, b) => b.score - a.score)
+    .filter(({ record, score }) => score >= (record.source === 'Open Food Facts' ? 1 : 8))
+    .sort(
+      (a, b) =>
+        Number(Boolean(b.record.imageUrl)) - Number(Boolean(a.record.imageUrl)) ||
+        b.score - a.score
+    )
+    .slice(0, 50)
     .map(({ record }) => record);
 }

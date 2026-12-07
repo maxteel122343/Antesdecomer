@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Bookmark,
   Camera,
+  Dumbbell,
   MessageCircle,
   MoreHorizontal,
   Music,
@@ -35,7 +36,9 @@ import {
   persistDecision,
   persistFoodAteLike,
   persistPostLike,
+  persistFitnessNutritionForPost,
   persistPreference,
+  deleteFoodScanPost,
   saveFoodScanPost,
   supabase,
   uploadFoodScanImage
@@ -43,6 +46,7 @@ import {
 import {
   analyzeFoodImageWeb,
   chatNutritionWeb,
+  estimateFitnessNutritionWeb,
   findSimilarCommunityFoodPostsWeb
 } from './lib/cloudflareAi';
 import { searchFoodDatabasesWeb } from './lib/foodDatabases';
@@ -54,6 +58,7 @@ import type {
   DecisionType,
   ExternalFoodRecord,
   FoodComment,
+  FitnessNutritionData,
   FoodPost,
   PersonalListItem,
   PixPaymentState,
@@ -64,7 +69,13 @@ import { FeedPostCard } from './components/FeedPostCard';
 import { CommentsModal } from './components/CommentsModal';
 import { ChatAiModal } from './components/ChatAiModal';
 import { CreditsDepositModal } from './components/CreditsDepositModal';
-import { AuthModal, FoodDbSearchModal, PersonalListsModal, ScannerModal } from './components/Overlays';
+import {
+  AuthModal,
+  FoodDbSearchModal,
+  FoodPostComposerModal,
+  PersonalListsModal,
+  ScannerModal
+} from './components/Overlays';
 
 const QUESTIONS = [
   { key: 'gluten_allergy', question: 'Você tem alergia a glúten?', options: ['Sim, tenho', 'Sensibilidade leve', 'Não tenho'] },
@@ -127,13 +138,25 @@ export default function App() {
   const [showChatAiModal, setShowChatAiModal] = useState(false);
   const [showCreditsModal, setShowCreditsModal] = useState(false);
   const [chatFoodPostId, setChatFoodPostId] = useState<string | null>(null);
+  const [chatFoodPostOverride, setChatFoodPostOverride] = useState<FoodPost | null>(null);
   const [chatInitialTab, setChatInitialTab] = useState<'chat' | 'ingredients'>('chat');
+  const [chatInitialPrompt, setChatInitialPrompt] = useState<string | null>(null);
   const [autoResearchOnChatOpen, setAutoResearchOnChatOpen] = useState(true);
   const [autoDownloadReportRequestId, setAutoDownloadReportRequestId] = useState(0);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showScannerModal, setShowScannerModal] = useState(false);
   const [showListsModal, setShowListsModal] = useState(false);
   const [showDbModal, setShowDbModal] = useState(false);
+  const [pendingBarcode, setPendingBarcode] = useState<string | null>(null);
+  const [fitnessMode, setFitnessMode] = useState(false);
+  const [fitnessEstimatePostId, setFitnessEstimatePostId] = useState<string | null>(null);
+  const [estimatingFitnessPostId, setEstimatingFitnessPostId] = useState<string | null>(null);
+  const [postComposerDraft, setPostComposerDraft] = useState<{
+    post: FoodPost;
+    imageFile?: File;
+    fallbackImageUrl: string;
+  } | null>(null);
+  const [isPublishingPost, setIsPublishingPost] = useState(false);
   const [showQuestionDialog, setShowQuestionDialog] = useState(false);
 
   const [isChatThinking, setIsChatThinking] = useState(false);
@@ -176,21 +199,35 @@ export default function App() {
   const postLikeMutationVersionsRef = useRef(new Map<string, number>());
 
   const activePost = posts[activeIndex] || posts[0];
-  const chatFoodPost = chatFoodPostId
-    ? posts.find((post) => post.id === chatFoodPostId) || null
-    : null;
+  const fitnessEstimatePost = posts.find((post) => post.id === fitnessEstimatePostId) || null;
+  const chatFoodPost =
+    chatFoodPostOverride ||
+    (chatFoodPostId ? posts.find((post) => post.id === chatFoodPostId) || null : null);
   const openFoodChatModal = (
     post: FoodPost = activePost,
     autoResearch = true,
     initialTab: 'chat' | 'ingredients' = 'chat'
   ) => {
+    setChatFoodPostOverride(null);
+    setChatInitialPrompt(null);
     setChatFoodPostId(post.id);
     setChatInitialTab(initialTab);
     setAutoResearchOnChatOpen(autoResearch);
     setAutoDownloadReportRequestId(0);
     setShowChatAiModal(true);
   };
+
+  useEffect(() => {
+    if (!user) {
+      setFitnessMode(false);
+      return;
+    }
+    setFitnessMode(localStorage.getItem(`ea_fitness_mode_${user.id}`) === 'true');
+  }, [user?.id]);
+
   const openFoodReportModal = (post: FoodPost) => {
+    setChatFoodPostOverride(null);
+    setChatInitialPrompt(null);
     setChatFoodPostId(post.id);
     setChatInitialTab('chat');
     setAutoResearchOnChatOpen(true);
@@ -394,6 +431,59 @@ export default function App() {
       setToast(message);
       return { ok: false, reason: 'error', message };
     }
+  };
+
+  const confirmFitnessEstimate = async () => {
+    const post = fitnessEstimatePost;
+    if (!post?.communityPostId || !post.imageUrl) {
+      setFitnessEstimatePostId(null);
+      setToast('Não foi possível estimar: publique uma foto para continuar.');
+      return;
+    }
+
+    setFitnessEstimatePostId(null);
+    setEstimatingFitnessPostId(post.id);
+    const creditResult = await consumeAiAction();
+    if (!creditResult.ok) {
+      setEstimatingFitnessPostId(null);
+      return;
+    }
+
+    try {
+      const nutrition: FitnessNutritionData = await estimateFitnessNutritionWeb(
+        post.imageUrl,
+        post.name,
+        post.description
+      );
+      await persistFitnessNutritionForPost(post.communityPostId, nutrition);
+      setPosts((currentPosts) =>
+        currentPosts.map((item) =>
+          item.id === post.id
+            ? {
+                ...item,
+                fitnessNutrition: nutrition,
+                fitnessNutritionEstimated: true,
+                caloriesKcal: Math.round(nutrition.caloriesKcalPer100g)
+              }
+            : item
+        )
+      );
+      setToast('Estimativa de macros salva. Os valores são aproximados.');
+    } catch (error) {
+      setToast(
+        error instanceof Error
+          ? `Não foi possível salvar a estimativa: ${error.message}`
+          : 'Não foi possível salvar a estimativa nutricional.'
+      );
+    } finally {
+      setEstimatingFitnessPostId(null);
+    }
+  };
+
+  const handleBarcodeDetected = (barcode: string) => {
+    setPendingBarcode(barcode);
+    setShowScannerModal(false);
+    setShowDbModal(true);
   };
 
   const handleGeneratePix = async (packageId: string) => {
@@ -1305,7 +1395,7 @@ export default function App() {
       );
 
       try {
-        const matches = await searchFoodDatabasesWeb(post.name);
+        const matches = await searchFoodDatabasesWeb(post.detectedName || post.name);
         const databasePhotos = matches
           .slice(0, 10)
           .map((match) => ({
@@ -1378,101 +1468,47 @@ export default function App() {
       analysisError = err instanceof Error ? err.message : 'Não foi possível analisar a foto.';
     }
 
-    let uploadedUrl = localUrl;
-    let imageUploadError: string | null = null;
-    if (user) {
-      try {
-        uploadedUrl = await uploadFoodScanImage(file);
-      } catch (error) {
-        imageUploadError =
-          error instanceof Error ? error.message : 'Não foi possível enviar a imagem para a comunidade.';
-      }
-    }
-
     const authorName = (user?.user_metadata?.display_name as string) || 'Você';
     const newPost: FoodPost = {
       id: `scan_${crypto.randomUUID()}`,
+      communityPostId: crypto.randomUUID(),
       name: vision?.foodName || 'Foto enviada',
       description: vision?.description || 'Foto enviada; a análise do alimento não foi concluída.',
+      detectedName: vision?.foodName,
+      analysisDescription: vision?.description,
+      analysisLabels: vision?.analysisLabels || [],
       authorName,
       authorHandle: `@${authorName.toLowerCase().replace(/\s+/g, '.')}`,
       authorId: user?.id,
       authorAvatarUrl: user?.user_metadata?.avatar_url as string | undefined,
       postedTimeAgo: 'agora',
-      imageUrl: uploadedUrl,
+      imageUrl: localUrl,
       nutritionTags: vision?.nutritionTags || [],
       ingredients: vision?.ingredients || [],
       likesCount: 0,
       isLiked: false,
       totalCommentsCount: 0,
-      similarPhotos: uploadedUrl
-        ? [{ id: `sim_${crypto.randomUUID()}`, label: vision?.foodName || 'Foto enviada', imageUrl: uploadedUrl, isSelected: true }]
+      similarPhotos: localUrl
+        ? [{ id: `sim_${crypto.randomUUID()}`, label: vision?.foodName || 'Foto enviada', imageUrl: localUrl, isSelected: true }]
         : [],
       comments: []
     };
 
-    let isCommunityPost = false;
-    let postSaveError: string | null = null;
-    if (user) {
-      try {
-        await saveFoodScanPost(
-          { ...newPost, imageUrl: uploadedUrl === localUrl ? '' : uploadedUrl },
-          user
-        );
-        isCommunityPost = true;
-      } catch (error) {
-        postSaveError =
-          error instanceof Error
-            ? error.message
-            : 'Não foi possível salvar o post na comunidade.';
-      }
-    }
-    newPost.isCommunityPost = isCommunityPost;
-
-    setPosts((prev) => [newPost, ...prev]);
-    void loadFoodDataForPost(newPost);
-    setActiveIndex(0);
-    scrollToPost(0);
-    if (isCommunityPost) {
-      if (uploadedUrl !== localUrl) void loadSimilarCommunityPhotos(newPost);
-      if (analysisError || imageUploadError) {
-        const warnings = [analysisError, imageUploadError].filter(Boolean).join(' ');
-        setToast(`Post salvo${imageUploadError ? ' sem a foto na nuvem' : ''}. ${warnings}`);
-      } else {
-        setToast(`Identificado: ${newPost.name}. Buscando posts parecidos da comunidade.`);
-      }
-    } else if (postSaveError) {
-      setToast(`Foto exibida nesta sessão, mas não foi salva na comunidade: ${postSaveError}`);
-    } else if (!user) {
-      setToast(
-        analysisError
-          ? `Foto exibida nesta sessão; análise não concluída: ${analysisError}`
-          : 'Foto analisada. Entre na sua conta para compartilhar e encontrar posts da comunidade.'
-      );
-    } else {
-      setToast('Foto analisada, mas não foi possível confirmar a publicação na comunidade.');
-    }
+    setPostComposerDraft({ post: newPost, imageFile: file, fallbackImageUrl: '' });
+    if (analysisError) setToast(`A análise não foi concluída: ${analysisError}. Você ainda pode descrever o alimento.`);
   };
 
   const handleSelectExternal = async (rec: ExternalFoodRecord, imageFile?: File) => {
     const localImageUrl = imageFile ? URL.createObjectURL(imageFile) : '';
-    let imageUrl = localImageUrl || rec.imageUrl || '';
-    let imageUploadError: string | null = null;
-    if (imageFile && user) {
-      try {
-        imageUrl = await uploadFoodScanImage(imageFile);
-      } catch (error) {
-        imageUploadError =
-          error instanceof Error ? error.message : 'Não foi possível enviar a foto para a comunidade.';
-        imageUrl = localImageUrl || rec.imageUrl || '';
-      }
-    }
+    const imageUrl = localImageUrl || rec.imageUrl || '';
 
     const authorName = (user?.user_metadata?.display_name as string) || 'Você';
     const newPost: FoodPost = {
       id: `api_${crypto.randomUUID()}`,
+      communityPostId: crypto.randomUUID(),
       name: rec.name,
-      description: `${rec.brand} · ${rec.source}`,
+      description: `${rec.brand ? `${rec.brand} · ` : ''}${rec.source}`,
+      detectedName: rec.name,
       authorName,
       authorHandle: `@${authorName.toLowerCase().replace(/\s+/g, '.')}`,
       authorId: user?.id,
@@ -1494,39 +1530,125 @@ export default function App() {
       foodDataStatus: 'loaded'
     };
 
-    let isCommunityPost = false;
-    let postSaveError: string | null = null;
-    if (user) {
-      try {
-        const persistentImageUrl = imageUploadError
-          ? rec.imageUrl || ''
-          : imageUrl === localImageUrl
-            ? ''
-            : imageUrl;
-        await saveFoodScanPost(
-          { ...newPost, imageUrl: persistentImageUrl },
-          user
-        );
-        isCommunityPost = true;
-      } catch (error) {
-        postSaveError =
-          error instanceof Error ? error.message : 'Não foi possível salvar o post na comunidade.';
+    setPostComposerDraft({
+      post: newPost,
+      imageFile,
+      fallbackImageUrl: imageFile ? rec.imageUrl || '' : imageUrl
+    });
+  };
+
+  const handleAnalyzeExternalRecipe = (record: ExternalFoodRecord) => {
+    const foodPost: FoodPost = {
+      id: `api_analysis_${crypto.randomUUID()}`,
+      name: record.name,
+      description: `Cadastro consultado em ${record.source}.`,
+      authorName: record.source,
+      authorHandle: '@base-de-alimentos',
+      postedTimeAgo: 'agora',
+      imageUrl: record.imageUrl || '',
+      nutritionTags: record.nutritionTags,
+      ingredients: record.ingredients,
+      caloriesKcal: record.caloriesPer100g,
+      sodiumMg: record.sodiumMgPer100g,
+      likesCount: 0,
+      isLiked: false,
+      totalCommentsCount: 0,
+      similarPhotos: [],
+      comments: [],
+      foodDataMatches: [record],
+      foodDataStatus: 'loaded'
+    };
+
+    setChatMessages([]);
+    setChatFoodPostId(null);
+    setChatFoodPostOverride(foodPost);
+    setChatInitialTab('chat');
+    setAutoResearchOnChatOpen(false);
+    setAutoDownloadReportRequestId(0);
+    setChatInitialPrompt(
+      `Analise a receita ou alimento "${record.name}" com base nos ingredientes informados pelo cadastro ${record.source}: ${record.ingredients.join(', ') || 'a fonte não informou ingredientes'}. Explique os ingredientes disponíveis e os dados nutricionais sem inventar quantidades, preparo ou ingredientes ausentes; diferencie os dados confirmados de qualquer hipótese.`
+    );
+    setShowChatAiModal(true);
+  };
+
+  const publishPostDraft = async (title: string, description: string) => {
+    if (!postComposerDraft) return;
+    setIsPublishingPost(true);
+    try {
+      const { post, imageFile, fallbackImageUrl } = postComposerDraft;
+      let persistentImageUrl = imageFile ? fallbackImageUrl : post.imageUrl;
+      let imageUploadWarning: string | null = null;
+      if (imageFile && user) {
+        try {
+          persistentImageUrl = await uploadFoodScanImage(imageFile);
+        } catch (error) {
+          persistentImageUrl = fallbackImageUrl;
+          imageUploadWarning =
+            error instanceof Error ? error.message : 'Não foi possível enviar a imagem para a comunidade.';
+        }
+      } else if (imageFile && !user) {
+        persistentImageUrl = '';
       }
+
+      const postToPublish: FoodPost = {
+        ...post,
+        name: title,
+        description,
+        userTitle: title,
+        userDescription: description,
+        imageUrl: user ? persistentImageUrl : post.imageUrl,
+        similarPhotos: persistentImageUrl
+          ? [{ id: `sim_${crypto.randomUUID()}`, label: title, imageUrl: persistentImageUrl, isSelected: true }]
+          : [],
+        isCommunityPost: Boolean(user)
+      };
+
+      if (user) await saveFoodScanPost(postToPublish, user);
+      setPosts((current) => [postToPublish, ...current]);
+      setPostComposerDraft(null);
+      setActiveIndex(0);
+      scrollToPost(0);
+      void loadFoodDataForPost(postToPublish);
+
+      if (user) {
+        if (persistentImageUrl) void loadSimilarCommunityPhotos(postToPublish);
+        setToast(
+          imageUploadWarning
+            ? `Post salvo sem a foto enviada: ${imageUploadWarning}`
+            : `Post de ${title} salvo na comunidade.`
+        );
+      } else {
+        setToast('Post exibido nesta sessão. Entre na sua conta para salvá-lo permanentemente.');
+      }
+
+      if (post.imageUrl.startsWith('blob:')) URL.revokeObjectURL(post.imageUrl);
+    } finally {
+      setIsPublishingPost(false);
     }
-    newPost.isCommunityPost = isCommunityPost;
-    setPosts((prev) => [newPost, ...prev]);
-    setActiveIndex(0);
-    scrollToPost(0);
-    if (isCommunityPost) {
+  };
+
+  const cancelPostDraft = () => {
+    if (postComposerDraft?.post.imageUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(postComposerDraft.post.imageUrl);
+    }
+    setPostComposerDraft(null);
+  };
+
+  const handleDeletePost = async (post: FoodPost) => {
+    if (!user || post.authorId !== user.id || !post.communityPostId) return;
+    if (!window.confirm(`Excluir o post "${post.name}"? Esta ação não pode ser desfeita.`)) return;
+
+    try {
+      const imageCleanupWarning = await deleteFoodScanPost(post.communityPostId);
+      setPosts((current) => current.filter((item) => item.communityPostId !== post.communityPostId));
+      setActiveIndex((index) => Math.min(index, Math.max(0, posts.length - 2)));
       setToast(
-        imageUploadError
-          ? `Post de ${rec.name} salvo sem a foto enviada: ${imageUploadError}`
-          : `Post de ${rec.name} salvo na comunidade.`
+        imageCleanupWarning
+          ? `Post excluído, mas não foi possível remover a imagem: ${imageCleanupWarning}`
+          : 'Post excluído.'
       );
-    } else if (postSaveError) {
-      setToast(`Post exibido nesta sessão, mas não foi salvo: ${postSaveError}`);
-    } else {
-      setToast('Post exibido nesta sessão. Entre na sua conta para salvá-lo permanentemente.');
+    } catch (error) {
+      setToast(error instanceof Error ? `Não foi possível excluir o post: ${error.message}` : 'Não foi possível excluir o post.');
     }
   };
 
@@ -1818,6 +1940,35 @@ export default function App() {
                     <Wallet className="h-4 w-4 text-green-700" /> Créditos · {credits}
                   </button>
                   <button
+                    type="button"
+                    role="switch"
+                    aria-checked={fitnessMode}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      if (!user) {
+                        setShowAuthModal(true);
+                        setToast('Entre na sua conta para ativar o Modo Fitness.');
+                        return;
+                      }
+                      const nextMode = !fitnessMode;
+                      setFitnessMode(nextMode);
+                      localStorage.setItem(`ea_fitness_mode_${user.id}`, String(nextMode));
+                      setToast(nextMode ? 'Modo Fitness ativado nos seus posts.' : 'Modo Fitness desativado.');
+                    }}
+                    className={`flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs font-semibold hover:bg-gray-50 ${
+                      fitnessMode ? 'text-green-800' : 'text-gray-700'
+                    }`}
+                    title="Mostra macros e informações de treino somente nos seus posts"
+                  >
+                    <Dumbbell className={`h-4 w-4 ${fitnessMode ? 'text-green-700' : 'text-gray-500'}`} />
+                    <span className="flex-1">Modo Fitness</span>
+                    <span className={`rounded-full px-2 py-0.5 text-[9px] ${
+                      fitnessMode ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-500'
+                    }`}>
+                      {fitnessMode ? 'Ativo' : 'Desativado'}
+                    </span>
+                  </button>
+                  <button
                     onClick={() => {
                       setMenuOpen(false);
                       setShowDbModal(true);
@@ -1877,12 +2028,16 @@ export default function App() {
             <FeedPostCard
               key={post.id}
               post={post}
+              isFitnessMode={Boolean(fitnessMode && user && post.authorId === user.id)}
+              isEstimatingFitnessNutrition={estimatingFitnessPostId === post.id}
+              onRequestFitnessEstimate={(foodPost) => setFitnessEstimatePostId(foodPost.id)}
               postIndex={idx}
               totalPosts={posts.length}
               isActivePost={idx === activeIndex}
               selectedCategory={selectedCategory}
               onSelectCategory={setSelectedCategory}
               onTogglePostLike={handleTogglePostLike}
+              onDeletePost={(foodPost) => void handleDeletePost(foodPost)}
               onToggleFoodAte={handleToggleFoodAte}
               onToggleLike={handleToggleCommentLike}
               onToggleDecisor={handleToggleDecisor}
@@ -2021,9 +2176,13 @@ export default function App() {
           isThinking={isChatThinking}
           foodPost={chatFoodPost}
           initialTab={chatInitialTab}
+          initialPrompt={chatInitialPrompt}
           onAskFoodChat={askFoodChat}
           onLoadFoodData={loadFoodDataForPost}
-          onRemoveFoodContext={() => setChatFoodPostId(null)}
+          onRemoveFoodContext={() => {
+            setChatFoodPostId(null);
+            setChatFoodPostOverride(null);
+          }}
           autoResearchOnOpen={autoResearchOnChatOpen}
           autoDownloadReportRequestId={autoDownloadReportRequestId}
           onSendMessage={(text, file, foodPost) => sendChatMessage(text, file, foodPost)}
@@ -2035,6 +2194,8 @@ export default function App() {
           onClose={() => {
             setShowChatAiModal(false);
             setChatFoodPostId(null);
+            setChatFoodPostOverride(null);
+            setChatInitialPrompt(null);
             setChatInitialTab('chat');
             setAutoDownloadReportRequestId(0);
           }}
@@ -2083,6 +2244,7 @@ export default function App() {
           onOpenHistory={() => setShowListsModal(true)}
           onOpenProfile={() => setShowAuthModal(true)}
           onOpenFoodDb={() => setShowDbModal(true)}
+          onBarcodeDetected={handleBarcodeDetected}
           onOpenNutritionChat={() => openFoodChatModal(activePost, true, 'ingredients')}
           onOpenChatAi={openGeneralChatModal}
           onClose={() => setShowScannerModal(false)}
@@ -2096,7 +2258,63 @@ export default function App() {
       {showDbModal && (
         <FoodDbSearchModal
           onSelectRecord={handleSelectExternal}
-          onClose={() => setShowDbModal(false)}
+          onAnalyzeRecipe={handleAnalyzeExternalRecipe}
+          initialBarcode={pendingBarcode}
+          onClose={() => {
+            setShowDbModal(false);
+            setPendingBarcode(null);
+          }}
+        />
+      )}
+
+      {fitnessEstimatePost && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/55 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="fitness-estimate-title"
+            className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl"
+          >
+            <h2 id="fitness-estimate-title" className="font-display text-lg font-bold text-gray-900">
+              Estimar macros com IA?
+            </h2>
+            <p className="mt-2 text-sm leading-relaxed text-gray-600">
+              A foto de <strong>{fitnessEstimatePost.name}</strong> será enviada para análise. A IA
+              estimará proteína, calorias, carboidratos e gorduras por 100 g; os valores podem não
+              corresponder à composição real.
+            </p>
+            <p className="mt-2 rounded-xl bg-amber-50 p-2.5 text-xs font-semibold text-amber-900">
+              Esta estimativa custa {AI_ACTION_CREDIT_COST} créditos e será salva no seu post.
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setFitnessEstimatePostId(null)}
+                className="rounded-xl px-4 py-2 text-sm font-semibold text-gray-600 hover:bg-gray-100"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmFitnessEstimate()}
+                disabled={estimatingFitnessPostId !== null}
+                className="rounded-xl bg-green-700 px-4 py-2 text-sm font-bold text-white hover:bg-green-800 disabled:opacity-60"
+              >
+                Confirmar · {AI_ACTION_CREDIT_COST} créditos
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {postComposerDraft && (
+        <FoodPostComposerModal
+          imageUrl={postComposerDraft.post.imageUrl}
+          initialTitle={postComposerDraft.post.name}
+          initialDescription={postComposerDraft.post.description}
+          isPublishing={isPublishingPost}
+          onPublish={publishPostDraft}
+          onClose={cancelPostDraft}
         />
       )}
 

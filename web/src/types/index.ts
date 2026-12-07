@@ -39,10 +39,23 @@ export interface SimilarPhoto {
   foodDataMatchKey?: string;
 }
 
+export interface FitnessNutritionData {
+  caloriesKcalPer100g: number;
+  proteinGPer100g: number;
+  carbohydratesGPer100g: number;
+  fatGPer100g: number;
+}
+
 export interface FoodPost {
   id: string;
+  communityPostId?: string;
   name: string;
   description: string;
+  detectedName?: string;
+  analysisDescription?: string;
+  analysisLabels?: string[];
+  userTitle?: string;
+  userDescription?: string;
   authorName: string;
   authorHandle: string;
   authorId?: string;
@@ -53,6 +66,8 @@ export interface FoodPost {
   ingredients: string[];
   caloriesKcal?: number;
   sodiumMg?: number;
+  fitnessNutrition?: FitnessNutritionData;
+  fitnessNutritionEstimated?: boolean;
   likesCount: number;
   isLiked: boolean;
   ateCount?: number;

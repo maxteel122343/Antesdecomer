@@ -1,4 +1,4 @@
-import type { AiCrossAnalysis, FoodPost } from '../types';
+import type { AiCrossAnalysis, FitnessNutritionData, FoodPost } from '../types';
 import { foodMatchText, rankSimilarFoodPosts } from './foodSimilarity';
 
 const cfUrl = (model: string) => `/api/cf-ai?model=${encodeURIComponent(model)}`;
@@ -52,6 +52,7 @@ export async function analyzeFoodImageWeb(file: File): Promise<{
   description: string;
   ingredients: string[];
   nutritionTags: string[];
+  analysisLabels: string[];
 }> {
   const buffer = await file.arrayBuffer();
   const base64 = btoa(
@@ -114,7 +115,84 @@ Hints: ${resnetHints.join(', ')}`;
     foodName: String(parsed?.food_name || resnetHints[0] || 'Alimento Escaneado'),
     description: String(parsed?.description || 'Alimento analisado pela Nutrita.'),
     ingredients: Array.isArray(parsed?.ingredients) ? parsed.ingredients.map(String) : ['Ingredientes em análise'],
-    nutritionTags: Array.isArray(parsed?.nutrition_tags) ? parsed.nutrition_tags.map(String) : ['Analisado por IA']
+    nutritionTags: Array.isArray(parsed?.nutrition_tags) ? parsed.nutrition_tags.map(String) : ['Analisado por IA'],
+    analysisLabels: resnetHints
+  };
+}
+
+export async function estimateFitnessNutritionWeb(
+  image: File | string,
+  foodName: string,
+  description: string
+): Promise<FitnessNutritionData> {
+  let blob: Blob;
+  if (image instanceof File) {
+    blob = image;
+  } else if (image.startsWith('data:image/')) {
+    const response = await fetch(image);
+    if (!response.ok) throw new Error('Não foi possível carregar a imagem para estimar os macros.');
+    blob = await response.blob();
+  } else {
+    const response = await fetch(image);
+    if (!response.ok) throw new Error('Não foi possível carregar a imagem para estimar os macros.');
+    blob = await response.blob();
+  }
+
+  const buffer = await blob.arrayBuffer();
+  const base64 = btoa(
+    new Uint8Array(buffer).reduce((data, byte) => data + String.fromCharCode(byte), '')
+  );
+  const prompt = `Estime os valores nutricionais aproximados por 100 g do alimento visível na imagem.
+Use o nome e a descrição apenas como contexto; não invente precisão que a imagem não permite.
+Responda exclusivamente com JSON válido:
+{"calories_kcal_per_100g":0,"protein_g_per_100g":0,"carbohydrates_g_per_100g":0,"fat_g_per_100g":0}
+Nome informado: ${foodName}
+Descrição informada: ${description}`;
+
+  const response = await fetch(cfUrl('@cf/meta/llama-3.2-11b-vision-instruct'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: prompt },
+            {
+              type: 'image_url',
+              image_url: { url: `data:${blob.type || 'image/jpeg'};base64,${base64}` }
+            }
+          ]
+        }
+      ],
+      max_tokens: 160,
+      temperature: 0
+    })
+  });
+
+  await assertCloudflareResponse(response, 'Estimativa nutricional');
+  const payload = await response.json();
+  const parsed = extractJson(payload?.result?.response || '');
+  const readValue = (key: string): number => {
+    const rawValue = parsed?.[key];
+    if (
+      (typeof rawValue !== 'number' && typeof rawValue !== 'string') ||
+      (typeof rawValue === 'string' && !rawValue.trim())
+    ) {
+      throw new Error('A IA não retornou valores nutricionais válidos. Tente novamente.');
+    }
+    const value = Number(rawValue);
+    if (!Number.isFinite(value) || value < 0 || value > 1000) {
+      throw new Error('A IA não retornou valores nutricionais válidos. Tente novamente.');
+    }
+    return value;
+  };
+
+  return {
+    caloriesKcalPer100g: readValue('calories_kcal_per_100g'),
+    proteinGPer100g: readValue('protein_g_per_100g'),
+    carbohydratesGPer100g: readValue('carbohydrates_g_per_100g'),
+    fatGPer100g: readValue('fat_g_per_100g')
   };
 }
 
@@ -126,6 +204,7 @@ export async function findSimilarCommunityFoodPostsWeb(
     (candidate) =>
       candidate.id !== post.id &&
       candidate.isCommunityPost &&
+      (!post.authorId || candidate.authorId !== post.authorId) &&
       candidate.imageUrl &&
       candidate.imageUrl !== '/images/burger.jpg'
   );

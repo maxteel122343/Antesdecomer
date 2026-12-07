@@ -38,9 +38,17 @@ function getFoodFamily(name: string): string | undefined {
 
 export function foodMatchText(post: FoodPost): string {
   const ingredients = post.ingredients.slice(0, 8).join(', ');
+  const analysisLabels = post.analysisLabels?.slice(0, 8).join(', ');
   return [
     `Alimento: ${post.name}.`,
     `Descrição: ${post.description}.`,
+    post.detectedName && post.detectedName !== post.name
+      ? `Identificação automática: ${post.detectedName}.`
+      : '',
+    post.analysisDescription && post.analysisDescription !== post.description
+      ? `Análise visual: ${post.analysisDescription}.`
+      : '',
+    analysisLabels ? `Rótulos visuais: ${analysisLabels}.` : '',
     ingredients ? `Ingredientes identificados: ${ingredients}.` : ''
   ]
     .filter(Boolean)

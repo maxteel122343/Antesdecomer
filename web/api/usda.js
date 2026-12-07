@@ -13,8 +13,8 @@ export default async function handler(req, res) {
 
   const pageSizeValue = Number(req.query.pageSize);
   const pageSize = Number.isFinite(pageSizeValue)
-    ? Math.max(1, Math.min(5, Math.floor(pageSizeValue)))
-    : 5;
+    ? Math.max(1, Math.min(50, Math.floor(pageSizeValue)))
+    : 50;
   const apiKey = process.env.USDA_API_KEY || 'DEMO_KEY';
   const url = new URL('https://api.nal.usda.gov/fdc/v1/foods/search');
   url.searchParams.set('query', query);

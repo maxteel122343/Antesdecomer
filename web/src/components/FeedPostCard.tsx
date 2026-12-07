@@ -12,6 +12,7 @@ import {
   Clock,
   Database,
   Download,
+  Dumbbell,
   Heart,
   HelpCircle,
   Info,
@@ -28,6 +29,7 @@ import {
   Sparkles,
   Star,
   StarHalf,
+  Trash2,
   ThumbsUp
 } from 'lucide-react';
 import type {
@@ -48,11 +50,15 @@ interface FeedPostCardProps {
   selectedCategory: CommentCategory;
   onSelectCategory: (cat: CommentCategory) => void;
   onTogglePostLike: (post: FoodPost) => void;
+  onDeletePost: (post: FoodPost) => void;
   onToggleFoodAte: (post: FoodPost) => Promise<void>;
   onToggleLike: (comment: FoodComment) => void;
   onToggleDecisor: (comment: FoodComment) => void;
   onOpenCommentsModal: () => void;
   onLoadFoodData: (post: FoodPost, retry?: boolean) => void;
+  isFitnessMode: boolean;
+  isEstimatingFitnessNutrition: boolean;
+  onRequestFitnessEstimate: (post: FoodPost) => void;
   onOpenFoodChat: (post: FoodPost) => void;
   onOpenCommentComposer: (alreadyAte: boolean) => void;
   onSubmitInlineComment: (post: FoodPost, category: CommentCategory, text: string) => Promise<boolean>;
@@ -85,6 +91,134 @@ interface FoodDecisionPanelProps {
   onPreviousPost: () => void;
   onNextPost: () => void;
 }
+
+interface FitnessNutritionPanelProps {
+  post: FoodPost;
+  isEstimating: boolean;
+  onEstimate: (post: FoodPost) => void;
+  onRetry: (post: FoodPost) => void;
+}
+
+const FitnessNutritionPanel: React.FC<FitnessNutritionPanelProps> = ({
+  post,
+  isEstimating,
+  onEstimate,
+  onRetry
+}) => {
+  const apiRecords = post.foodDataMatches || [];
+  const hasCompleteMacros = (record: (typeof apiRecords)[number]) =>
+    [
+      record.caloriesPer100g,
+      record.proteinGPer100g,
+      record.carbohydratesGPer100g,
+      record.fatGPer100g
+    ].every((value) => typeof value === 'number' && Number.isFinite(value));
+  const apiRecord =
+    apiRecords.find(hasCompleteMacros) ||
+    apiRecords.find((record) =>
+      [
+        record.caloriesPer100g,
+        record.proteinGPer100g,
+        record.carbohydratesGPer100g,
+        record.fatGPer100g
+      ].some((value) => typeof value === 'number' && Number.isFinite(value))
+    );
+  const estimate = post.fitnessNutrition;
+  const values = {
+    protein: apiRecord?.proteinGPer100g ?? estimate?.proteinGPer100g,
+    calories: apiRecord?.caloriesPer100g ?? estimate?.caloriesKcalPer100g,
+    carbohydrates: apiRecord?.carbohydratesGPer100g ?? estimate?.carbohydratesGPer100g,
+    fat: apiRecord?.fatGPer100g ?? estimate?.fatGPer100g
+  };
+  const missingValues = Object.values(values).some((value) => value === undefined);
+  const hasEstimatedValues =
+    !!estimate &&
+    (
+      apiRecord?.proteinGPer100g === undefined ||
+      apiRecord?.caloriesPer100g === undefined ||
+      apiRecord?.carbohydratesGPer100g === undefined ||
+      apiRecord?.fatGPer100g === undefined
+    );
+  const source = apiRecord
+    ? hasEstimatedValues
+      ? `${apiRecord.source} + estimativa IA`
+      : apiRecord.source
+    : estimate
+      ? 'Estimativa IA · aproximada'
+      : '';
+  const formatValue = (value: number | undefined) =>
+    value === undefined ? '—' : Number.isInteger(value) ? String(value) : value.toFixed(1);
+
+  return (
+    <section className="mt-3 rounded-2xl border border-green-200 bg-gradient-to-br from-green-50 via-white to-emerald-50 p-3 shadow-sm">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-green-950">
+          <Dumbbell className="h-4 w-4 text-green-700" />
+          Modo Fitness
+        </h3>
+        {source && (
+          <span className="max-w-[55%] truncate rounded-full bg-white/80 px-2 py-1 text-[9px] font-semibold text-gray-600">
+            {source}
+          </span>
+        )}
+      </div>
+      <p className="mt-1 text-[10px] text-gray-600">
+        Macros por 100 g; os valores da porção dependem da quantidade consumida.
+      </p>
+      <div className="mt-2 grid grid-cols-4 gap-1.5">
+        {[
+          { label: 'Proteína', value: values.protein, unit: 'g' },
+          { label: 'Calorias', value: values.calories, unit: 'kcal' },
+          { label: 'Carboidratos', value: values.carbohydrates, unit: 'g' },
+          { label: 'Gorduras', value: values.fat, unit: 'g' }
+        ].map((item) => (
+          <div key={item.label} className="rounded-xl border border-green-100 bg-white/90 px-1.5 py-2 text-center">
+            <p className="text-[9px] font-semibold leading-tight text-gray-500">{item.label}</p>
+            <p className="mt-1 text-sm font-extrabold text-gray-900">
+              {formatValue(item.value)}
+              <span className="ml-0.5 text-[9px] font-semibold text-gray-500">{item.unit}</span>
+            </p>
+          </div>
+        ))}
+      </div>
+      {post.foodDataStatus === 'loading' && (
+        <p className="mt-2 text-[10px] text-gray-600">Consultando Open Food Facts e USDA…</p>
+      )}
+      {missingValues && post.foodDataStatus === 'error' && (
+        <button
+          type="button"
+          onClick={() => onRetry(post)}
+          className="mt-2 text-left text-[10px] font-bold text-red-700 underline"
+        >
+          Não foi possível consultar as APIs. Tentar novamente
+        </button>
+      )}
+      {missingValues && post.foodDataStatus === 'loaded' && (
+        <p className="mt-2 text-[10px] text-gray-600">
+          Alguns macros não estão disponíveis nas bases consultadas.
+        </p>
+      )}
+      {missingValues && post.imageUrl && post.communityPostId && (
+        <button
+          type="button"
+          disabled={isEstimating}
+          onClick={() => onEstimate(post)}
+          className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl border border-green-700 bg-green-700 px-3 py-2 text-xs font-bold text-white hover:bg-green-800 disabled:opacity-60"
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          {isEstimating ? 'Estimando macros…' : `Estimar macros com IA · ${AI_ACTION_CREDIT_COST_LABEL}`}
+        </button>
+      )}
+      {hasEstimatedValues && (
+        <p className="mt-1.5 text-[9px] leading-snug text-amber-800">
+          Estimativa aproximada de IA; pode diferir da composição real do alimento.
+        </p>
+      )}
+    </section>
+  );
+};
+
+const AI_ACTION_CREDIT_COST_LABEL = '5 créditos';
 
 const StickyDecisionButtons: React.FC<FoodDecisionPanelProps> = ({
   post,
@@ -166,11 +300,15 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
   selectedCategory,
   onSelectCategory,
   onTogglePostLike,
+  onDeletePost,
   onToggleFoodAte,
   onToggleLike,
   onToggleDecisor,
   onOpenCommentsModal,
   onLoadFoodData,
+  isFitnessMode,
+  isEstimatingFitnessNutrition,
+  onRequestFitnessEstimate,
   onOpenFoodChat,
   onOpenCommentComposer,
   onSubmitInlineComment,
@@ -250,6 +388,32 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
   const [foodChatDraft, setFoodChatDraft] = useState('');
   const [isSendingFoodChat, setIsSendingFoodChat] = useState(false);
   const [foodChatError, setFoodChatError] = useState<string | null>(null);
+  const fitnessLayoutBeforeRef = useRef<{ vertical: boolean; summary: boolean } | null>(null);
+
+  useEffect(() => {
+    if (isFitnessMode && !fitnessLayoutBeforeRef.current) {
+      fitnessLayoutBeforeRef.current = {
+        vertical: isVerticalLayout,
+        summary: isProductSummaryVisible
+      };
+      setIsVerticalLayout(true);
+      setIsProductSummaryVisible(true);
+    } else if (!isFitnessMode && fitnessLayoutBeforeRef.current) {
+      setIsVerticalLayout(fitnessLayoutBeforeRef.current.vertical);
+      setIsProductSummaryVisible(fitnessLayoutBeforeRef.current.summary);
+      fitnessLayoutBeforeRef.current = null;
+    }
+  }, [isFitnessMode]);
+
+  useEffect(() => {
+    if (
+      isFitnessMode &&
+      post.authorId &&
+      !post.foodDataStatus
+    ) {
+      onLoadFoodData(post);
+    }
+  }, [isFitnessMode, post.id, post.authorId, post.foodDataStatus, onLoadFoodData]);
 
   const selectedFoodMatch = post.foodDataMatches?.find(
     (match) => `${match.source}:${match.externalId}` === selectedFoodMatchId
@@ -490,6 +654,17 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            {post.isCommunityPost && post.authorId && post.communityPostId && (
+              <button
+                type="button"
+                onClick={() => onDeletePost(post)}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-gray-500 hover:bg-red-50 hover:text-red-700"
+                aria-label="Excluir meu post"
+                title="Excluir meu post"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button
               onClick={() => onTogglePostLike(post)}
               className={`flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-bold transition-colors ${
@@ -675,6 +850,13 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
                 }`}
               >
                 <img src={post.imageUrl} alt={post.name} className="h-full w-full object-cover" />
+                {isFitnessMode && (
+                  <div className="absolute inset-x-0 bottom-0 flex h-16 items-end bg-gradient-to-t from-white/75 to-transparent px-3 pb-2 backdrop-blur-[2px]">
+                    <span className="rounded-full bg-green-800/90 px-2.5 py-1 text-[9px] font-bold uppercase tracking-wide text-white">
+                      Modo Fitness
+                    </span>
+                  </div>
+                )}
                 <div className="absolute top-2 left-2 flex items-center gap-1">
                   <button
                     type="button"
@@ -697,6 +879,15 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
                   </button>
                 </div>
               </div>
+            )}
+
+            {isFitnessMode && (
+              <FitnessNutritionPanel
+                post={post}
+                isEstimating={isEstimatingFitnessNutrition}
+                onEstimate={onRequestFitnessEstimate}
+                onRetry={(foodPost) => onLoadFoodData(foodPost, true)}
+              />
             )}
 
             <div className="mt-2 space-y-1.5">

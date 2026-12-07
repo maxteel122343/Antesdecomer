@@ -4,6 +4,7 @@ import type {
   CreditPackage,
   DecisionType,
   FoodComment,
+  FitnessNutritionData,
   FoodPost,
   PixPaymentState,
   PixTransaction
@@ -172,13 +173,17 @@ export async function saveFoodScanPost(post: FoodPost, user: User | null): Promi
   if (foodError && foodError.code !== '23505') throw foodError;
 
   const { error } = await supabase.from('food_scans').insert({
+    id: post.communityPostId,
     user_id: user.id,
     food_id: post.id,
-    detected_name: post.name,
+    detected_name: post.detectedName || post.name,
     image_url: post.imageUrl,
     detected_ingredients: post.ingredients,
     nutrition_tags: post.nutritionTags,
-    ai_description: post.description,
+    ai_description: post.analysisDescription || post.description,
+    resnet_labels: post.analysisLabels || [],
+    user_title: post.userTitle || post.name,
+    user_description: post.userDescription || post.description,
     author_name: post.authorName,
     author_handle: post.authorHandle,
     author_avatar_url: post.authorAvatarUrl ?? null,
@@ -186,6 +191,21 @@ export async function saveFoodScanPost(post: FoodPost, user: User | null): Promi
     comments_count: post.totalCommentsCount,
     calories_kcal: caloriesKcal,
     sodium_mg: sodiumMg
+  });
+  if (error) throw error;
+}
+
+export async function persistFitnessNutritionForPost(
+  postId: string,
+  nutrition: FitnessNutritionData
+): Promise<void> {
+  if (!supabase) throw new Error('Supabase não está configurado.');
+  const { error } = await supabase.rpc('save_food_scan_fitness_nutrition', {
+    p_post_id: postId,
+    p_calories_kcal: nutrition.caloriesKcalPer100g,
+    p_protein_g: nutrition.proteinGPer100g,
+    p_carbohydrates_g: nutrition.carbohydratesGPer100g,
+    p_fat_g: nutrition.fatGPer100g
   });
   if (error) throw error;
 }
@@ -200,35 +220,92 @@ export async function fetchRemoteFoodPosts(limit = 15): Promise<FoodPost[]> {
   if (error) throw error;
   if (!data) return [];
 
-  return data.map((row) => ({
-    id: row.food_id || row.id,
-    name: row.detected_name,
-    description: row.ai_description || 'Escaneado pela comunidade',
-    authorName: row.author_name || 'Comunidade',
-    authorHandle: row.author_handle || '@comunidade',
-    authorId: row.user_id ?? undefined,
-    authorAvatarUrl: row.author_avatar_url ?? undefined,
-    postedTimeAgo: 'recente',
-    imageUrl: row.image_url || '',
-    nutritionTags: row.nutrition_tags || [],
-    ingredients: row.detected_ingredients || [],
-    caloriesKcal: row.calories_kcal ?? undefined,
-    sodiumMg: row.sodium_mg ?? undefined,
-    likesCount: row.likes_count ?? 0,
-    isLiked: false,
-    totalCommentsCount: row.comments_count ?? 0,
-    isCommunityPost: true,
-    similarityStatus: 'idle',
-    similarPhotos: [
-      {
-        id: `sim_${row.id}`,
-        label: row.detected_name,
-        imageUrl: row.image_url || '',
-        isSelected: true
-      }
-    ],
-    comments: []
-  }));
+  return data.map((row) => {
+    const storedMacros = [
+      row.calories_kcal,
+      row.protein_g,
+      row.carbohydrates_g,
+      row.fat_g
+    ];
+    const fitnessNutrition =
+      row.fitness_nutrition_estimated &&
+      storedMacros.every((value) => value !== null && value !== undefined && Number.isFinite(Number(value)))
+        ? {
+            caloriesKcalPer100g: Number(row.calories_kcal),
+            proteinGPer100g: Number(row.protein_g),
+            carbohydratesGPer100g: Number(row.carbohydrates_g),
+            fatGPer100g: Number(row.fat_g)
+          }
+        : undefined;
+
+    return {
+      id: row.food_id || row.id,
+      communityPostId: row.id,
+      name: row.user_title || row.detected_name,
+      description: row.user_description || row.ai_description || 'Escaneado pela comunidade',
+      detectedName: row.detected_name,
+      analysisDescription: row.ai_description || undefined,
+      analysisLabels: row.resnet_labels || [],
+      userTitle: row.user_title || undefined,
+      userDescription: row.user_description || undefined,
+      authorName: row.author_name || 'Comunidade',
+      authorHandle: row.author_handle || '@comunidade',
+      authorId: row.user_id ?? undefined,
+      authorAvatarUrl: row.author_avatar_url ?? undefined,
+      postedTimeAgo: 'recente',
+      imageUrl: row.image_url || '',
+      nutritionTags: row.nutrition_tags || [],
+      ingredients: row.detected_ingredients || [],
+      caloriesKcal: row.calories_kcal ?? undefined,
+      sodiumMg: row.sodium_mg ?? undefined,
+      fitnessNutrition,
+      fitnessNutritionEstimated: Boolean(row.fitness_nutrition_estimated),
+      likesCount: row.likes_count ?? 0,
+      isLiked: false,
+      totalCommentsCount: row.comments_count ?? 0,
+      isCommunityPost: true,
+      similarityStatus: 'idle' as const,
+      similarPhotos: [
+        {
+          id: `sim_${row.id}`,
+          label: row.detected_name,
+          imageUrl: row.image_url || '',
+          isSelected: true
+        }
+      ],
+      comments: []
+    };
+  });
+}
+
+export async function deleteFoodScanPost(postId: string): Promise<string | null> {
+  if (!supabase) throw new Error('Supabase não está configurado.');
+  const { data, error } = await supabase.rpc('delete_food_scan_post', { p_post_id: postId });
+  if (error) throw error;
+
+  const imageUrl = (data as { image_url?: unknown } | null)?.image_url;
+  if (typeof imageUrl !== 'string' || !imageUrl) return null;
+
+  const publicPath = '/storage/v1/object/public/food-scans/';
+  let url: URL;
+  try {
+    url = new URL(imageUrl);
+  } catch {
+    return null;
+  }
+  const pathStart = url.pathname.indexOf(publicPath);
+  if (pathStart === -1) return null;
+
+  let objectPath: string;
+  try {
+    objectPath = decodeURIComponent(url.pathname.slice(pathStart + publicPath.length));
+  } catch {
+    return 'O caminho da imagem está malformado.';
+  }
+  if (!objectPath) return null;
+
+  const { error: storageError } = await supabase.storage.from('food-scans').remove([objectPath]);
+  return storageError?.message ?? null;
 }
 
 export async function fetchCommentsForFood(foodId: string, userId?: string): Promise<FoodComment[]> {

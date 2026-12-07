@@ -60,6 +60,7 @@ interface ChatAiModalProps {
   onLoadFoodData: (post: FoodPost, retry?: boolean) => Promise<ExternalFoodRecord[] | null>;
   onRemoveFoodContext: () => void;
   initialTab?: FoodInfoTab;
+  initialPrompt?: string | null;
   autoResearchOnOpen?: boolean;
   autoDownloadReportRequestId?: number;
   onNavigateTab: (tab: 'feed' | 'explore' | 'meals' | 'profile') => void;
@@ -75,6 +76,7 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
   onLoadFoodData,
   onRemoveFoodContext,
   initialTab = 'chat',
+  initialPrompt = null,
   autoResearchOnOpen = true,
   autoDownloadReportRequestId = 0,
   onNavigateTab,
@@ -105,6 +107,7 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const researchRequests = useRef(new Map<string, Promise<ChatMessage | null>>());
   const initializedFoodPostId = useRef<string | null>(null);
+  const initialPromptSentRef = useRef<string | null>(null);
   const currentFoodPostId = useRef<string | null>(foodPost?.id ?? null);
   const currentFoodPost = chatContextOverride || foodPost;
   currentFoodPostId.current = currentFoodPost?.id ?? null;
@@ -449,6 +452,14 @@ export const ChatAiModal: React.FC<ChatAiModalProps> = ({
     if (!autoResearchOnOpen) return;
     if (initialTab === 'ingredients') void runFoodResearch(initialTab, foodPost);
   }, [foodPost?.id, autoResearchOnOpen, initialTab]);
+
+  useEffect(() => {
+    if (!foodPost || !initialPrompt) return;
+    const promptKey = `${foodPost.id}:${initialPrompt}`;
+    if (initialPromptSentRef.current === promptKey) return;
+    initialPromptSentRef.current = promptKey;
+    void onSendMessage(initialPrompt, null, foodPost);
+  }, [foodPost, initialPrompt, onSendMessage]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
