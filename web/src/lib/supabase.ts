@@ -84,15 +84,15 @@ export async function signOutWeb() {
   await supabase.auth.signOut();
 }
 
-export async function uploadFoodScanImage(file: File): Promise<string | null> {
-  if (!supabase) return null;
+export async function uploadFoodScanImage(file: File): Promise<string> {
+  if (!supabase) throw new Error('Supabase não está configurado para publicar imagens.');
   const ext = file.name.split('.').pop() || 'jpg';
   const fileName = `web_scan_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
   const { error } = await supabase.storage.from('food-scans').upload(fileName, file, {
     upsert: true,
     contentType: file.type || 'image/jpeg'
   });
-  if (error) return null;
+  if (error) throw new Error(`Não foi possível enviar a imagem: ${error.message}`);
   const { data } = supabase.storage.from('food-scans').getPublicUrl(fileName);
   return data.publicUrl;
 }
@@ -146,8 +146,9 @@ export async function uploadProfileAvatar(file: File, user: User): Promise<User>
   return data.user;
 }
 
-export async function saveFoodScanPost(post: FoodPost, user: User | null): Promise<boolean> {
-  if (!supabase || !user) return false;
+export async function saveFoodScanPost(post: FoodPost, user: User | null): Promise<void> {
+  if (!supabase) throw new Error('Supabase não está configurado para publicar posts.');
+  if (!user) throw new Error('Entre na sua conta para publicar na comunidade.');
 
   const { error: foodError } = await supabase.from('foods').insert({
     id: post.id,
@@ -162,7 +163,7 @@ export async function saveFoodScanPost(post: FoodPost, user: User | null): Promi
   if (foodError && foodError.code !== '23505') throw foodError;
 
   const { error } = await supabase.from('food_scans').insert({
-    user_id: user?.id ?? null,
+    user_id: user.id,
     food_id: post.id,
     detected_name: post.name,
     image_url: post.imageUrl,
@@ -178,7 +179,6 @@ export async function saveFoodScanPost(post: FoodPost, user: User | null): Promi
     sodium_mg: post.sodiumMg ?? null
   });
   if (error) throw error;
-  return true;
 }
 
 export async function fetchRemoteFoodPosts(limit = 15): Promise<FoodPost[]> {
@@ -222,7 +222,7 @@ export async function fetchRemoteFoodPosts(limit = 15): Promise<FoodPost[]> {
   }));
 }
 
-export async function fetchCommentsForFood(foodId: string): Promise<FoodComment[]> {
+export async function fetchCommentsForFood(foodId: string, userId?: string): Promise<FoodComment[]> {
   if (!supabase) return [];
   const { data, error } = await supabase
     .from('comments')
@@ -232,6 +232,27 @@ export async function fetchCommentsForFood(foodId: string): Promise<FoodComment[
   if (error) throw error;
   if (!data) return [];
 
+  const topLevelComments = data.filter((comment) => !comment.parent_comment_id);
+  const topLevelIds = topLevelComments.map((comment) => comment.id);
+  const [likesResult, decisorsResult] = userId && topLevelIds.length
+    ? await Promise.all([
+        supabase
+          .from('comment_likes')
+          .select('comment_id')
+          .eq('user_id', userId)
+          .in('comment_id', topLevelIds),
+        supabase
+          .from('comment_decisors')
+          .select('comment_id')
+          .eq('user_id', userId)
+          .in('comment_id', topLevelIds)
+      ])
+    : [{ data: [], error: null }, { data: [], error: null }];
+  if (likesResult.error) throw likesResult.error;
+  if (decisorsResult.error) throw decisorsResult.error;
+  const likedCommentIds = new Set((likesResult.data ?? []).map((like) => like.comment_id));
+  const markedDecisorIds = new Set((decisorsResult.data ?? []).map((decisor) => decisor.comment_id));
+
   const repliesByParent = new Map<string, typeof data>();
   data.filter((c) => c.parent_comment_id).forEach((r) => {
     const list = repliesByParent.get(r.parent_comment_id) || [];
@@ -239,9 +260,7 @@ export async function fetchCommentsForFood(foodId: string): Promise<FoodComment[
     repliesByParent.set(r.parent_comment_id, list);
   });
 
-  return data
-    .filter((c) => !c.parent_comment_id)
-    .map((c) => ({
+  return topLevelComments.map((c) => ({
       id: c.id,
       foodId: c.food_id,
       category: (c.category as CommentCategory) || 'critical',
@@ -252,9 +271,10 @@ export async function fetchCommentsForFood(foodId: string): Promise<FoodComment[
       timeAgo: 'recente',
       text: c.content,
       likesCount: c.likes_count ?? 0,
-      isLiked: false,
+      isLiked: likedCommentIds.has(c.id),
       decisorCount: c.decisor_count ?? 0,
-      isMarkedDecisor: false,
+      isMarkedDecisor: markedDecisorIds.has(c.id),
+      isCurrentUser: Boolean(userId && c.user_id === userId),
       decisorAvatars: [],
       replies: [...(repliesByParent.get(c.id) || [])].reverse().map((r) => ({
         id: r.id,
@@ -284,8 +304,8 @@ export async function insertRemoteComment(
       author_name: authorName,
       category,
       content,
-      decisor_count: parentCommentId ? 0 : 1,
-      likes_count: parentCommentId ? 0 : 1,
+      decisor_count: 0,
+      likes_count: 0,
       parent_comment_id: parentCommentId ?? null
     })
     .select('id')
@@ -295,15 +315,71 @@ export async function insertRemoteComment(
   return data.id;
 }
 
-export async function persistPostLike(postId: string, newCount: number, liked: boolean, user: User | null) {
-  if (!supabase) return;
-  await supabase.from('food_scans').update({ likes_count: newCount }).eq('food_id', postId);
-  if (user) {
-    if (liked) {
-      await supabase.from('post_likes').upsert({ user_id: user.id, post_id: postId });
-    } else {
-      await supabase.from('post_likes').delete().eq('user_id', user.id).eq('post_id', postId);
+export async function fetchPostLikeStats(
+  postIds: string[],
+  userId?: string
+): Promise<Record<string, { count: number; isLiked: boolean }>> {
+  const uniquePostIds = [...new Set(postIds)];
+  if (!supabase || uniquePostIds.length === 0) return {};
+
+  const stats: Record<string, { count: number; isLiked: boolean }> = {};
+  const pageSize = 1000;
+  let offset = 0;
+  let pageLength = 0;
+
+  do {
+    const { data, error } = await supabase
+      .from('post_likes')
+      .select('post_id, user_id')
+      .in('post_id', uniquePostIds)
+      .order('created_at', { ascending: true })
+      .range(offset, offset + pageSize - 1);
+    if (error) throw error;
+
+    pageLength = data?.length ?? 0;
+    for (const like of data ?? []) {
+      const current = stats[like.post_id] ?? { count: 0, isLiked: false };
+      stats[like.post_id] = {
+        count: current.count + 1,
+        isLiked: current.isLiked || Boolean(userId && like.user_id === userId)
+      };
     }
+    offset += pageSize;
+  } while (pageLength === pageSize);
+
+  return stats;
+}
+
+export async function persistPostLike(
+  postId: string,
+  newCount: number,
+  liked: boolean,
+  user: User | null
+) {
+  if (!supabase) throw new Error('Supabase não está configurado.');
+  if (!user) throw new Error('Entre na sua conta para curtir posts.');
+
+  const { error: countError } = await supabase
+    .from('food_scans')
+    .update({ likes_count: newCount })
+    .eq('food_id', postId);
+  if (countError) throw countError;
+
+  const { error } = liked
+    ? await supabase
+        .from('post_likes')
+        .upsert({ user_id: user.id, post_id: postId }, { onConflict: 'user_id,post_id' })
+    : await supabase.from('post_likes').delete().eq('user_id', user.id).eq('post_id', postId);
+  if (error) {
+    const previousCount = liked ? Math.max(0, newCount - 1) : newCount + 1;
+    const { error: rollbackError } = await supabase
+      .from('food_scans')
+      .update({ likes_count: previousCount })
+      .eq('food_id', postId);
+    if (rollbackError) {
+      throw new Error(`${error.message}; também não foi possível reverter a contagem: ${rollbackError.message}`);
+    }
+    throw error;
   }
 }
 
@@ -387,14 +463,30 @@ export async function persistFoodAteLike(
 }
 
 export async function persistCommentLike(commentId: string, newCount: number, liked: boolean, user: User | null) {
-  if (!supabase) return;
-  await supabase.from('comments').update({ likes_count: newCount }).eq('id', commentId);
-  if (user) {
-    if (liked) {
-      await supabase.from('comment_likes').upsert({ user_id: user.id, comment_id: commentId });
-    } else {
-      await supabase.from('comment_likes').delete().eq('user_id', user.id).eq('comment_id', commentId);
+  if (!supabase) throw new Error('Supabase não está configurado.');
+  if (!user) throw new Error('Entre na sua conta para marcar comentários como úteis.');
+
+  const { error: countError } = await supabase
+    .from('comments')
+    .update({ likes_count: newCount })
+    .eq('id', commentId);
+  if (countError) throw countError;
+
+  const { error } = liked
+    ? await supabase
+        .from('comment_likes')
+        .upsert({ user_id: user.id, comment_id: commentId }, { onConflict: 'user_id,comment_id' })
+    : await supabase.from('comment_likes').delete().eq('user_id', user.id).eq('comment_id', commentId);
+  if (error) {
+    const previousCount = liked ? Math.max(0, newCount - 1) : newCount + 1;
+    const { error: rollbackError } = await supabase
+      .from('comments')
+      .update({ likes_count: previousCount })
+      .eq('id', commentId);
+    if (rollbackError) {
+      throw new Error(`${error.message}; também não foi possível reverter a contagem: ${rollbackError.message}`);
     }
+    throw error;
   }
 }
 
@@ -405,16 +497,33 @@ export async function persistCommentDecisor(
   user: User | null,
   authorName: string
 ) {
-  if (!supabase) return;
-  await supabase.from('comments').update({ decisor_count: newCount }).eq('id', commentId);
-  if (user) {
-    if (marked) {
-      await supabase
+  if (!supabase) throw new Error('Supabase não está configurado.');
+  if (!user) throw new Error('Entre na sua conta para avaliar comentários.');
+
+  const { error: countError } = await supabase
+    .from('comments')
+    .update({ decisor_count: newCount })
+    .eq('id', commentId);
+  if (countError) throw countError;
+
+  const { error } = marked
+    ? await supabase
         .from('comment_decisors')
-        .upsert({ user_id: user.id, comment_id: commentId, author_name: authorName });
-    } else {
-      await supabase.from('comment_decisors').delete().eq('user_id', user.id).eq('comment_id', commentId);
+        .upsert(
+          { user_id: user.id, comment_id: commentId, author_name: authorName },
+          { onConflict: 'user_id,comment_id' }
+        )
+    : await supabase.from('comment_decisors').delete().eq('user_id', user.id).eq('comment_id', commentId);
+  if (error) {
+    const previousCount = marked ? Math.max(0, newCount - 1) : newCount + 1;
+    const { error: rollbackError } = await supabase
+      .from('comments')
+      .update({ decisor_count: previousCount })
+      .eq('id', commentId);
+    if (rollbackError) {
+      throw new Error(`${error.message}; também não foi possível reverter a contagem: ${rollbackError.message}`);
     }
+    throw error;
   }
 }
 

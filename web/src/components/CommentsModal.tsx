@@ -152,6 +152,13 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
                         <div className="flex items-center gap-4">
                           <button
                             onClick={() => onToggleLike(comment)}
+                            aria-pressed={comment.isLiked}
+                            aria-label={
+                              comment.isLiked
+                                ? 'Remover marcação útil do comentário'
+                                : 'Marcar comentário como útil'
+                            }
+                            title={comment.isLiked ? 'Remover marcação útil' : 'Marcar comentário como útil'}
                             className="flex items-center gap-1 text-xs font-semibold text-gray-700 hover:text-red-600"
                           >
                             <Heart

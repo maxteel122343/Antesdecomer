@@ -536,16 +536,27 @@ export const FoodDbSearchModal: React.FC<{
   const [query, setQuery] = useState('cheeseburger');
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<ExternalFoodRecord[]>([]);
+  const [sourceFilter, setSourceFilter] = useState<'all' | ExternalFoodRecord['source']>('all');
+  const [searchError, setSearchError] = useState<string | null>(null);
 
-  const runSearch = async (q: string) => {
+  const runSearch = async (q: string, source = sourceFilter) => {
     setLoading(true);
+    setSearchError(null);
     try {
-      const data = await searchFoodDatabasesWeb(q);
+      const data = await searchFoodDatabasesWeb(q, source);
       setResults(data);
+    } catch (error) {
+      setResults([]);
+      setSearchError(
+        error instanceof Error ? error.message : 'Não foi possível consultar as bases de alimentos.'
+      );
     } finally {
       setLoading(false);
     }
   };
+  const filteredResults = results.filter(
+    (result) => sourceFilter === 'all' || result.source === sourceFilter
+  );
 
   useEffect(() => {
     runSearch('cheeseburger');
@@ -554,6 +565,11 @@ export const FoodDbSearchModal: React.FC<{
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     await runSearch(query);
+  };
+
+  const handleSourceChange = (source: 'all' | ExternalFoodRecord['source']) => {
+    setSourceFilter(source);
+    if (query.trim()) void runSearch(query, source);
   };
 
   return (
@@ -566,27 +582,48 @@ export const FoodDbSearchModal: React.FC<{
           </button>
         </div>
 
-        <form onSubmit={handleSearch} className="flex gap-2 p-4 pb-2">
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar alimento..."
-            className="flex-1 rounded-xl border border-gray-300 px-3 py-2 text-sm"
-          />
-          <button
-            type="submit"
-            disabled={loading}
-            className="flex items-center justify-center rounded-xl bg-green-700 px-4 text-white hover:bg-green-800"
-          >
-            <Search className="h-4 w-4" />
-          </button>
+        <form onSubmit={handleSearch} className="space-y-2 p-4 pb-2">
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Buscar alimento..."
+              className="flex-1 rounded-xl border border-gray-300 px-3 py-2 text-sm"
+            />
+            <button
+              type="submit"
+              disabled={loading}
+              className="flex items-center justify-center rounded-xl bg-green-700 px-4 text-white hover:bg-green-800"
+              aria-label="Pesquisar alimentos"
+            >
+              <Search className="h-4 w-4" />
+            </button>
+          </div>
+          <label className="flex items-center justify-between gap-2 text-xs text-gray-600">
+            Mostrar resultados de
+            <select
+              value={sourceFilter}
+              onChange={(event) =>
+                handleSourceChange(event.target.value as 'all' | ExternalFoodRecord['source'])
+              }
+              className="rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-800"
+            >
+              <option value="all">Todas as APIs</option>
+              <option value="Open Food Facts">Open Food Facts</option>
+              <option value="USDA FoodData">USDA FoodData</option>
+            </select>
+          </label>
         </form>
 
         <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
           {loading && <p className="py-8 text-center text-sm text-gray-500">Consultando bases...</p>}
+          {searchError && <p role="alert" className="rounded-xl bg-red-50 p-3 text-xs text-red-700">{searchError}</p>}
+          {!loading && !searchError && filteredResults.length === 0 && (
+            <p className="py-6 text-center text-sm text-gray-500">Nenhum resultado para esta fonte.</p>
+          )}
           {!loading &&
-            results.map((r) => (
+            filteredResults.map((r) => (
               <button
                 key={`${r.source}_${r.externalId}`}
                 onClick={() => {

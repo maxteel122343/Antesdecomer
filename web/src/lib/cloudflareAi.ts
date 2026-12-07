@@ -125,7 +125,6 @@ export async function findSimilarCommunityFoodPostsWeb(
   const eligibleCandidates = candidates.filter(
     (candidate) =>
       candidate.id !== post.id &&
-      (!post.authorId || candidate.authorId !== post.authorId) &&
       candidate.isCommunityPost &&
       candidate.imageUrl &&
       candidate.imageUrl !== '/images/burger.jpg'

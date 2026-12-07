@@ -10,6 +10,7 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
+  Database,
   Download,
   Heart,
   HelpCircle,
@@ -48,6 +49,7 @@ interface FeedPostCardProps {
   onSelectCategory: (cat: CommentCategory) => void;
   onTogglePostLike: (post: FoodPost) => void;
   onToggleFoodAte: (post: FoodPost) => Promise<void>;
+  onToggleLike: (comment: FoodComment) => void;
   onToggleDecisor: (comment: FoodComment) => void;
   onOpenCommentsModal: () => void;
   onLoadFoodData: (post: FoodPost, retry?: boolean) => void;
@@ -165,6 +167,7 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
   onSelectCategory,
   onTogglePostLike,
   onToggleFoodAte,
+  onToggleLike,
   onToggleDecisor,
   onOpenCommentsModal,
   onLoadFoodData,
@@ -713,7 +716,9 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
 
             <button
               type="button"
-              onClick={() => onOpenCommentComposer(true)}
+              disabled={isTogglingFoodAte}
+              onClick={handleToggleFoodAte}
+              aria-pressed={post.hasEaten ?? false}
               className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-green-700 py-2.5 text-sm font-extrabold text-white shadow-sm hover:bg-green-800"
             >
               <ThumbsUp className="h-5 w-5 fill-white" />
@@ -823,7 +828,9 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onOpenCommentComposer(true)}
+              disabled={isTogglingFoodAte}
+              onClick={handleToggleFoodAte}
+              aria-pressed={post.hasEaten ?? false}
               className="mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-green-700 text-sm font-extrabold text-white shadow-sm transition-colors hover:bg-green-800"
             >
               <ThumbsUp className="h-5 w-5 fill-white" />
@@ -1019,14 +1026,31 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
                           <span>{c.isMarkedDecisor ? 'Decisor marcado ✓' : 'é um decisor?'}</span>
                         </button>
                         <div className="mt-1.5 flex items-center justify-between gap-1">
-                          <button
-                            type="button"
-                            onClick={() => onOpenReply(c)}
-                            className="flex items-center gap-1 rounded-md bg-gray-100 px-2 py-0.5 text-[10px] text-gray-500 hover:bg-gray-200"
-                          >
-                            Responder...
-                            <Pencil className="h-2.5 w-2.5" />
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => onToggleLike(c)}
+                              aria-label={c.isLiked ? 'Remover marcação útil' : 'Marcar comentário como útil'}
+                              aria-pressed={c.isLiked}
+                              title={c.isLiked ? 'Remover marcação útil' : 'Marcar comentário como útil'}
+                              className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] ${
+                                c.isLiked
+                                  ? 'bg-red-50 text-red-700'
+                                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                              }`}
+                            >
+                              <Heart className={`h-3 w-3 ${c.isLiked ? 'fill-red-600 text-red-600' : ''}`} />
+                              Útil {c.likesCount}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenReply(c)}
+                              className="flex items-center gap-1 rounded-md bg-gray-100 px-2 py-0.5 text-[10px] text-gray-500 hover:bg-gray-200"
+                            >
+                              Responder...
+                              <Pencil className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
                           <div className="flex items-center gap-1">
                             <ThumbsUp className="h-3 w-3 text-gray-600" />
                             <span className="text-[10.5px] font-bold text-gray-800">{c.decisorCount}</span>
@@ -1407,6 +1431,7 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
             {post.similarPhotos.map((sp) => (
               <button
                 key={sp.id}
+                title={sp.label}
                 onClick={() => {
                   if (sp.foodDataMatchKey) setSelectedFoodMatchId(sp.foodDataMatchKey);
                   onSelectSimilarPhoto(sp, panelTab === 'chat');
@@ -1415,10 +1440,22 @@ export const FeedPostCard: React.FC<FeedPostCardProps> = ({
                   sp.isSelected ? 'border-red-600' : 'border-gray-200'
                 }`}
               >
-                <img src={sp.imageUrl} alt={sp.label} className="h-full w-full object-cover" />
+                {sp.imageUrl ? (
+                  <img src={sp.imageUrl} alt={sp.label} className="h-full w-full object-cover" />
+                ) : (
+                  <span className="flex h-full w-full flex-col items-center justify-center gap-1 bg-green-50 p-1 text-center text-[8px] font-semibold leading-tight text-green-900">
+                    <Database className="h-4 w-4 shrink-0" />
+                    <span className="line-clamp-3">{sp.label}</span>
+                  </span>
+                )}
                 {sp.isSelected && (
                   <span className="absolute right-1 bottom-1 flex h-5 w-5 items-center justify-center rounded-full border border-white bg-red-600 text-white">
                     <Check className="h-3 w-3" />
+                  </span>
+                )}
+                {sp.foodDataMatchKey && sp.imageUrl && (
+                  <span className="absolute bottom-1 left-1 max-w-[55px] truncate rounded bg-black/70 px-1 py-0.5 text-[7px] font-bold text-white">
+                    {sp.label.split(' · ').pop()}
                   </span>
                 )}
               </button>

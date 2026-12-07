@@ -15,6 +15,7 @@ const FOOD_FAMILIES: Record<string, string[]> = {
   soup: ['sopa', 'caldo', 'soup'],
   sandwich: ['sanduiche', 'sandwich', 'panini', 'wrap'],
   cake: ['bolo', 'cake', 'cupcake', 'muffin'],
+  beans: ['feijao', 'feijoes', 'feijoada', 'bean', 'beans'],
   rice: ['arroz', 'risoto', 'rice']
 };
 

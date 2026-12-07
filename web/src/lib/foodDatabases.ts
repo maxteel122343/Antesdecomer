@@ -15,6 +15,7 @@ type OpenFoodFactsProduct = {
 };
 
 type OpenFoodFactsResponse = { products?: OpenFoodFactsProduct[] };
+type FoodDataSourceFilter = 'all' | ExternalFoodRecord['source'];
 
 type UsdaNutrient = {
   nutrientId?: number;
@@ -95,7 +96,10 @@ function relevanceScore(query: string, record: ExternalFoodRecord): number {
   return score;
 }
 
-export async function searchFoodDatabasesWeb(query: string): Promise<ExternalFoodRecord[]> {
+export async function searchFoodDatabasesWeb(
+  query: string,
+  sourceFilter: FoodDataSourceFilter = 'all'
+): Promise<ExternalFoodRecord[]> {
   const trimmedQuery = query.trim();
   if (!trimmedQuery) return [];
 
@@ -108,10 +112,22 @@ export async function searchFoodDatabasesWeb(query: string): Promise<ExternalFoo
   const usdaUrl = `/api/usda?query=${encodeURIComponent(usdaQuery)}&pageSize=5`;
 
   const [offResult, usdaResult] = await Promise.allSettled([
-    fetchJson<OpenFoodFactsResponse>(offUrl),
-    fetchJson<UsdaResponse>(usdaUrl)
+    sourceFilter === 'USDA FoodData'
+      ? Promise.resolve<OpenFoodFactsResponse>({ products: [] })
+      : fetchJson<OpenFoodFactsResponse>(offUrl),
+    sourceFilter === 'Open Food Facts'
+      ? Promise.resolve<UsdaResponse>({ foods: [] })
+      : fetchJson<UsdaResponse>(usdaUrl)
   ]);
-  if (offResult.status === 'rejected' && usdaResult.status === 'rejected') {
+  const selectedSourceFailed =
+    (sourceFilter === 'Open Food Facts' && offResult.status === 'rejected') ||
+    (sourceFilter === 'USDA FoodData' && usdaResult.status === 'rejected');
+  if (
+    selectedSourceFailed ||
+    (sourceFilter === 'all' &&
+      offResult.status === 'rejected' &&
+      usdaResult.status === 'rejected')
+  ) {
     throw new Error('Não foi possível consultar as bases de alimentos. Tente novamente.');
   }
 

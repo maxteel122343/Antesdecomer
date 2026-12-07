@@ -19,6 +19,7 @@ import {
   fetchCreditPackagesWeb,
   fetchFoodDecisionStats,
   fetchFoodAteLikeStats,
+  fetchPostLikeStats,
   fetchProfileCredits,
   fetchRemoteFoodPosts,
   fetchTransactionsWeb,
@@ -167,6 +168,7 @@ export default function App() {
   const similarityRequestsRef = useRef(new Set<string>());
   const foodAteMutationVersionsRef = useRef(new Map<string, number>());
   const foodDecisionMutationVersionsRef = useRef(new Map<string, number>());
+  const postLikeMutationVersionsRef = useRef(new Map<string, number>());
 
   const activePost = posts[activeIndex] || posts[0];
   const chatFoodPost = chatFoodPostId
@@ -191,11 +193,8 @@ export default function App() {
     setShowChatAiModal(true);
   };
   const openGeneralChatModal = () => {
-    setChatFoodPostId(null);
-    setChatInitialTab('chat');
-    setAutoResearchOnChatOpen(true);
-    setAutoDownloadReportRequestId(0);
-    setShowChatAiModal(true);
+    setChatMessages([]);
+    openFoodChatModal(activePost, false, 'chat');
   };
   const handleUserUpdated = (updatedUser: User) => {
     setUser(updatedUser);
@@ -219,6 +218,10 @@ export default function App() {
   };
   const currentQuestion = QUESTIONS[questionIdx % QUESTIONS.length];
   const foodPostIdsKey = posts.map((post) => post.id).join('\u001f');
+  const communityFoodPostIdsKey = posts
+    .filter((post) => post.isCommunityPost)
+    .map((post) => post.id)
+    .join('\u001f');
 
   // Supabase Auth session listener & initial feed hydration
   useEffect(() => {
@@ -226,7 +229,8 @@ export default function App() {
       setAuthReady(true);
       return;
     }
-    supabase.auth.getSession()
+    const supabaseClient = supabase;
+    supabaseClient.auth.getSession()
       .then(({ data, error }) => {
         if (error) throw error;
         setUser(data.session?.user ?? null);
@@ -235,7 +239,7 @@ export default function App() {
         setToast(error instanceof Error ? `Não foi possível validar a sessão: ${error.message}` : 'Não foi possível validar a sessão.');
       })
       .finally(() => setAuthReady(true));
-    const { data: sub } = supabase.auth.onAuthStateChange((_evt, session) => {
+    const { data: sub } = supabaseClient.auth.onAuthStateChange((_evt, session) => {
       setUser(session?.user ?? null);
       setAuthReady(true);
     });
@@ -260,16 +264,24 @@ export default function App() {
         );
       });
 
-    const channel = supabase
+    const channel = supabaseClient
       .channel('public:comments')
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'comments' }, async () => {
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'comments' }, async (payload) => {
         try {
-          const latestComments = await fetchCommentsForFood(activePost.id);
-          if (latestComments.length > 0) {
-            setPosts((prev) =>
-              prev.map((p) => (p.id === activePost.id ? { ...p, comments: latestComments } : p))
-            );
-          }
+          const foodId = payload.new?.food_id;
+          if (typeof foodId !== 'string') return;
+          const { data: sessionData, error: sessionError } = await supabaseClient.auth.getSession();
+          if (sessionError) throw sessionError;
+          const latestComments = await fetchCommentsForFood(foodId, sessionData.session?.user.id);
+          const totalCommentsCount = latestComments.reduce(
+            (count, comment) => count + 1 + comment.replies.length,
+            0
+          );
+          setPosts((prev) =>
+            prev.map((post) =>
+              post.id === foodId ? { ...post, comments: latestComments, totalCommentsCount } : post
+            )
+          );
         } catch (error) {
           setToast(
             error instanceof Error ? `Não foi possível atualizar os comentários: ${error.message}` : 'Não foi possível atualizar os comentários.'
@@ -511,6 +523,95 @@ export default function App() {
   }, [foodPostIdsKey, user?.id]);
 
   useEffect(() => {
+    const postIds = posts.map((post) => post.id);
+    const requestVersions = new Map<string, number>();
+    for (const postId of postIds) {
+      requestVersions.set(postId, postLikeMutationVersionsRef.current.get(postId) ?? 0);
+    }
+
+    let cancelled = false;
+    void fetchPostLikeStats(postIds, user?.id)
+      .then((stats) => {
+        if (cancelled) return;
+        setPosts((previousPosts) =>
+          previousPosts.map((post) => {
+            const requestedVersion = requestVersions.get(post.id) ?? 0;
+            const currentVersion = postLikeMutationVersionsRef.current.get(post.id) ?? 0;
+            if (currentVersion !== requestedVersion) return post;
+
+            const postStats = stats[post.id];
+            const seedPost = SEED_FEED_POSTS.find((seed) => seed.id === post.id);
+            return {
+              ...post,
+              isLiked: postStats?.isLiked ?? false,
+              likesCount:
+                !post.isCommunityPost && seedPost
+                  ? seedPost.likesCount + (postStats?.count ?? 0)
+                  : post.likesCount
+            };
+          })
+        );
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setToast(
+            error instanceof Error
+              ? `Não foi possível carregar as curtidas: ${error.message}`
+              : 'Não foi possível carregar as curtidas.'
+          );
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [foodPostIdsKey, user?.id]);
+
+  useEffect(() => {
+    if (!communityFoodPostIdsKey) return;
+    const communityPosts = posts.filter((post) => post.isCommunityPost);
+    let cancelled = false;
+
+    void Promise.all(
+      communityPosts.map(async (post) => ({
+        postId: post.id,
+        comments: await fetchCommentsForFood(post.id, user?.id)
+      }))
+    )
+      .then((results) => {
+        if (cancelled) return;
+        const commentsByPostId = new Map(results.map((result) => [result.postId, result.comments]));
+        setPosts((previousPosts) =>
+          previousPosts.map((post) => {
+            const comments = commentsByPostId.get(post.id);
+            if (!comments) return post;
+            return {
+              ...post,
+              comments,
+              totalCommentsCount: comments.reduce(
+                (count, comment) => count + 1 + comment.replies.length,
+                0
+              )
+            };
+          })
+        );
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setToast(
+            error instanceof Error
+              ? `Não foi possível sincronizar os comentários: ${error.message}`
+              : 'Não foi possível sincronizar os comentários.'
+          );
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [communityFoodPostIdsKey, user?.id]);
+
+  useEffect(() => {
     const foodIds = posts.map((post) => post.id);
     const requestVersions = new Map<string, number>();
     for (const foodId of foodIds) {
@@ -647,12 +748,37 @@ export default function App() {
   };
 
   const handleTogglePostLike = async (post: FoodPost) => {
+    if (!user) {
+      setToast('Entre na sua conta para curtir posts.');
+      setShowAuthModal(true);
+      return;
+    }
+
     const liked = !post.isLiked;
     const newCount = liked ? post.likesCount + 1 : Math.max(0, post.likesCount - 1);
+    const mutationVersion = (postLikeMutationVersionsRef.current.get(post.id) ?? 0) + 1;
+    postLikeMutationVersionsRef.current.set(post.id, mutationVersion);
     setPosts((prev) =>
       prev.map((p) => (p.id === post.id ? { ...p, isLiked: liked, likesCount: newCount } : p))
     );
-    await persistPostLike(post.id, newCount, liked, user);
+    try {
+      await persistPostLike(post.id, newCount, liked, user);
+    } catch (error) {
+      if (postLikeMutationVersionsRef.current.get(post.id) === mutationVersion) {
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === post.id
+              ? { ...p, isLiked: post.isLiked, likesCount: post.likesCount }
+              : p
+          )
+        );
+      }
+      setToast(
+        error instanceof Error
+          ? `Não foi possível salvar a curtida: ${error.message}`
+          : 'Não foi possível salvar a curtida.'
+      );
+    }
   };
 
   const handleToggleFoodAte = async (post: FoodPost) => {
@@ -698,11 +824,17 @@ export default function App() {
   };
 
   const handleToggleCommentLike = async (comment: FoodComment) => {
+    if (!user) {
+      setToast('Entre na sua conta para marcar comentários como úteis.');
+      setShowAuthModal(true);
+      return;
+    }
+
     const liked = !comment.isLiked;
     const newCount = liked ? comment.likesCount + 1 : Math.max(0, comment.likesCount - 1);
     setPosts((prev) =>
       prev.map((p) =>
-        p.id === activePost.id
+        p.id === comment.foodId
           ? {
               ...p,
               comments: p.comments.map((c) =>
@@ -712,15 +844,43 @@ export default function App() {
           : p
       )
     );
-    await persistCommentLike(comment.id, newCount, liked, user);
+    try {
+      await persistCommentLike(comment.id, newCount, liked, user);
+    } catch (error) {
+      setPosts((prev) =>
+        prev.map((p) =>
+          p.id === comment.foodId
+            ? {
+                ...p,
+                comments: p.comments.map((item) =>
+                  item.id === comment.id
+                    ? { ...item, isLiked: comment.isLiked, likesCount: comment.likesCount }
+                    : item
+                )
+              }
+            : p
+        )
+      );
+      setToast(
+        error instanceof Error
+          ? `Não foi possível salvar a marcação útil: ${error.message}`
+          : 'Não foi possível salvar a marcação útil.'
+      );
+    }
   };
 
   const handleToggleDecisor = async (comment: FoodComment) => {
+    if (!user) {
+      setToast('Entre na sua conta para marcar um comentário como decisivo.');
+      setShowAuthModal(true);
+      return;
+    }
+
     const marked = !comment.isMarkedDecisor;
     const newCount = marked ? comment.decisorCount + 1 : Math.max(0, comment.decisorCount - 1);
     setPosts((prev) =>
       prev.map((p) =>
-        p.id === activePost.id
+        p.id === comment.foodId
           ? {
               ...p,
               comments: p.comments.map((c) =>
@@ -730,9 +890,35 @@ export default function App() {
           : p
       )
     );
-    if (marked) setToast('Marcado como decisivo! Ranking atualizado.');
     const authorName = (user?.user_metadata?.display_name as string) || 'Você';
-    await persistCommentDecisor(comment.id, newCount, marked, user, authorName);
+    try {
+      await persistCommentDecisor(comment.id, newCount, marked, user, authorName);
+      if (marked) setToast('Marcado como decisivo! Ranking atualizado.');
+    } catch (error) {
+      setPosts((prev) =>
+        prev.map((p) =>
+          p.id === comment.foodId
+            ? {
+                ...p,
+                comments: p.comments.map((item) =>
+                  item.id === comment.id
+                    ? {
+                        ...item,
+                        isMarkedDecisor: comment.isMarkedDecisor,
+                        decisorCount: comment.decisorCount
+                      }
+                    : item
+                )
+              }
+            : p
+        )
+      );
+      setToast(
+        error instanceof Error
+          ? `Não foi possível salvar a avaliação: ${error.message}`
+          : 'Não foi possível salvar a avaliação.'
+      );
+    }
   };
 
   const submitComment = async (
@@ -755,9 +941,9 @@ export default function App() {
       avatarBg: '#E53935',
       timeAgo: 'agora',
       text,
-      likesCount: 1,
-      isLiked: true,
-      decisorCount: 1,
+      likesCount: 0,
+      isLiked: false,
+      decisorCount: 0,
       isMarkedDecisor: false,
       isCurrentUser: true,
       decisorAvatars: [],
@@ -824,6 +1010,7 @@ export default function App() {
           p.id === replyTarget.foodId
             ? {
                 ...p,
+                totalCommentsCount: p.totalCommentsCount + 1,
                 comments: p.comments.map((c) =>
                   c.id === replyTarget.id
                     ? {
@@ -956,11 +1143,14 @@ export default function App() {
     );
 
     try {
-      const candidates = await fetchRemoteFoodPosts(50);
+      const [candidates] = await Promise.all([
+        fetchRemoteFoodPosts(50),
+        loadFoodDataForPost(post)
+      ]);
       const rankedMatches = await findSimilarCommunityFoodPostsWeb(post, candidates);
       const matchedPosts = await Promise.all(
         rankedMatches.map(async ({ post: match }) => {
-          const comments = await fetchCommentsForFood(match.id);
+          const comments = await fetchCommentsForFood(match.id, user?.id);
           return { ...match, comments: comments.length ? comments : match.comments };
         })
       );
@@ -989,7 +1179,12 @@ export default function App() {
           if (item.id !== post.id) return item;
           const photos = new Map<string, SimilarPhoto>();
           for (const photo of [...item.similarPhotos.filter((entry) => !entry.postId), ...communityPhotos]) {
-            if (!photos.has(photo.imageUrl)) photos.set(photo.imageUrl, photo);
+            const key = photo.postId
+              ? `post:${photo.postId}`
+              : photo.foodDataMatchKey
+                ? `api:${photo.foodDataMatchKey}`
+                : `image:${photo.imageUrl}`;
+            if (!photos.has(key)) photos.set(key, photo);
           }
           return {
             ...item,
@@ -1046,12 +1241,11 @@ export default function App() {
       try {
         const matches = await searchFoodDatabasesWeb(post.name);
         const databasePhotos = matches
-          .filter((match): match is ExternalFoodRecord & { imageUrl: string } => Boolean(match.imageUrl))
-          .slice(0, 4)
+          .slice(0, 10)
           .map((match) => ({
             id: `food_data_${match.source}_${match.externalId}`,
             label: `${match.name} · ${match.source}`,
-            imageUrl: match.imageUrl,
+            imageUrl: match.imageUrl || '',
             isSelected: false,
             foodDataMatchKey: `${match.source}:${match.externalId}`
           }));
@@ -1067,7 +1261,12 @@ export default function App() {
                   similarPhotos: [
                     ...item.similarPhotos,
                     ...databasePhotos.filter(
-                      (photo) => !item.similarPhotos.some((existing) => existing.imageUrl === photo.imageUrl)
+                      (photo) =>
+                        !item.similarPhotos.some(
+                          (existing) =>
+                            existing.foodDataMatchKey === photo.foodDataMatchKey ||
+                            (photo.imageUrl && existing.imageUrl === photo.imageUrl)
+                        )
                     )
                   ]
                 }
@@ -1113,7 +1312,17 @@ export default function App() {
       return;
     }
 
-    const uploadedUrl = (await uploadFoodScanImage(file)) || localUrl;
+    let uploadedUrl = localUrl;
+    let publicationError: string | null = null;
+    if (user) {
+      try {
+        uploadedUrl = await uploadFoodScanImage(file);
+      } catch (error) {
+        publicationError =
+          error instanceof Error ? error.message : 'Não foi possível enviar a imagem para a comunidade.';
+      }
+    }
+
     const authorName = (user?.user_metadata?.display_name as string) || 'Você';
     const newPost: FoodPost = {
       id: `scan_${Date.now()}`,
@@ -1127,9 +1336,9 @@ export default function App() {
       imageUrl: uploadedUrl,
       nutritionTags: vision.nutritionTags,
       ingredients: vision.ingredients,
-      likesCount: 1,
+      likesCount: 0,
       isLiked: false,
-      totalCommentsCount: 1,
+      totalCommentsCount: 0,
       similarPhotos: [
         { id: `sim_${Date.now()}`, label: vision.foodName, imageUrl: uploadedUrl, isSelected: true }
       ],
@@ -1137,15 +1346,15 @@ export default function App() {
     };
 
     let isCommunityPost = false;
-    if (uploadedUrl !== localUrl) {
+    if (user && uploadedUrl !== localUrl) {
       try {
-        isCommunityPost = await saveFoodScanPost(newPost, user);
+        await saveFoodScanPost(newPost, user);
+        isCommunityPost = true;
       } catch (error) {
-        setToast(
+        publicationError =
           error instanceof Error
-            ? `Foto analisada, mas não foi possível publicar na comunidade: ${error.message}`
-            : 'Foto analisada, mas não foi possível publicar na comunidade.'
-        );
+            ? error.message
+            : 'Não foi possível salvar o post na comunidade.';
       }
     }
     newPost.isCommunityPost = isCommunityPost;
@@ -1157,10 +1366,12 @@ export default function App() {
     if (isCommunityPost) {
       void loadSimilarCommunityPhotos(newPost);
       setToast(`Identificado: ${vision.foodName}. Buscando posts parecidos da comunidade.`);
+    } else if (publicationError) {
+      setToast(`Foto analisada, mas não foi publicada: ${publicationError}`);
     } else if (!user) {
       setToast('Foto analisada. Entre na sua conta para compartilhar e encontrar posts da comunidade.');
     } else {
-      setToast(`Identificado pela Nutrita: ${vision.foodName}`);
+      setToast('Foto analisada, mas não foi possível confirmar a publicação na comunidade.');
     }
   };
 
@@ -1270,27 +1481,59 @@ export default function App() {
     setChatMessages((prev) => [...prev, userMsg]);
     setIsChatThinking(true);
     try {
-      let factsContext = targetFood ? buildChatFoodFactsContext(targetFood) : '';
-      if (!targetFood) {
-        const matches = await searchFoodDatabasesWeb(promptText);
+      const explicitSearch = /\b(pesquise|pesquisar|pesquisa|busque|buscar|procure|encontre|consulte|compare)\b/i.test(
+        promptText
+      );
+      const apiQuery = promptText
+        .replace(/^\s*(?:por favor[, ]*)?(?:pesquise|pesquisar|pesquisa|busque|buscar|procure|encontre|consulte|compare)\s*/i, '')
+        .trim() || promptText;
+      let contextFood = targetFood;
+      let responseFoodName = targetFood?.name || promptText;
+      let responseIngredients = targetFood?.ingredients || [];
+      let imageForAnalysis = imageInput ?? targetFood?.imageUrl ?? null;
+      let factsContext = '';
+
+      if (explicitSearch || !targetFood) {
+        const matches = await searchFoodDatabasesWeb(apiQuery);
         factsContext = matches.length
           ? [
-              'Registros nutricionais encontrados; cada registro pode representar variedade ou preparo diferente:',
-              ...matches.slice(0, 3).map((match, index) => [
+              'Registros nutricionais encontrados nas APIs; cada registro pode representar variedade ou preparo diferente:',
+              ...matches.slice(0, 5).map((match, index) => [
                 `Registro ${index + 1}: ${match.name}.`,
                 `Fonte: ${match.source}.`,
-                `Por 100 g — energia: ${match.caloriesPer100g ?? 'não informada'} kcal; proteína: ${match.proteinGPer100g ?? 'não informada'} g; carboidratos: ${match.carbohydratesGPer100g ?? 'não informados'} g; gorduras: ${match.fatGPer100g ?? 'não informadas'} g; sódio: ${match.sodiumMgPer100g ?? 'não informado'} mg.`
+                `Marca: ${match.brand}.`,
+                `Por 100 g — energia: ${match.caloriesPer100g ?? 'não informada'} kcal; proteína: ${match.proteinGPer100g ?? 'não informada'} g; carboidratos: ${match.carbohydratesGPer100g ?? 'não informados'} g; gorduras: ${match.fatGPer100g ?? 'não informadas'} g; sódio: ${match.sodiumMgPer100g ?? 'não informado'} mg.`,
+                `Ingredientes: ${match.ingredients.join(', ') || 'não informados'}.`
               ].join(' ')),
-              'Não trate variedades diferentes como equivalentes. Preserve os valores e a fonte; não estime valores ausentes.'
+              'Não trate variedades diferentes como equivalentes. Preserve as fontes e não estime valores ausentes.'
             ].join('\n')
-          : `Nenhum registro nutricional verificado foi encontrado para "${promptText}". Não invente valores e informe essa limitação.`;
+          : `Nenhum registro nutricional verificado foi encontrado nas APIs para "${apiQuery}". Não invente valores e informe essa limitação.`;
+
+        if (matches.length) {
+          responseFoodName = matches[0].name;
+          responseIngredients = matches[0].ingredients;
+        }
+        if (explicitSearch) {
+          contextFood = null;
+          imageForAnalysis = imageInput ?? null;
+        }
+      } else {
+        let matches = targetFood.foodDataMatches || [];
+        if (!matches.length && targetFood.foodDataStatus !== 'loaded') {
+          matches = (await loadFoodDataForPost(targetFood)) || [];
+        }
+        contextFood =
+          matches.length > 0
+            ? { ...targetFood, foodDataMatches: matches, foodDataStatus: 'loaded' }
+            : targetFood;
+        factsContext = buildChatFoodFactsContext(contextFood);
       }
 
       const res = await chatNutritionWeb(
         promptText,
-        targetFood?.name || promptText,
-        targetFood?.ingredients || [],
-        imageInput ?? targetFood?.imageUrl,
+        responseFoodName,
+        responseIngredients,
+        imageForAnalysis,
         factsContext,
         chatMessages.slice(-10).map((message) => ({
           role: message.isFromUser ? 'user' : 'assistant',
@@ -1483,6 +1726,7 @@ export default function App() {
               onSelectCategory={setSelectedCategory}
               onTogglePostLike={handleTogglePostLike}
               onToggleFoodAte={handleToggleFoodAte}
+              onToggleLike={handleToggleCommentLike}
               onToggleDecisor={handleToggleDecisor}
               onOpenCommentsModal={() => setShowCommentsModal(true)}
               onLoadFoodData={(foodPost, retry) => void loadFoodDataForPost(foodPost, retry)}
@@ -1519,7 +1763,7 @@ export default function App() {
                     p.id === post.id
                       ? {
                           ...p,
-                          imageUrl: sp.imageUrl,
+                          imageUrl: sp.imageUrl || p.imageUrl,
                           similarPhotos: p.similarPhotos.map((x) => ({ ...x, isSelected: x.id === sp.id }))
                         }
                       : p
