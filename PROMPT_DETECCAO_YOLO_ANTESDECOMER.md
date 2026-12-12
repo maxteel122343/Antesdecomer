@@ -3,7 +3,17 @@
 **Arquivo gerado para uso como prompt de implementação.**  
 **Importante:** Este documento **não altera** nenhum arquivo do repositório `Antesdecomer`. É apenas especificação + prompt.
 
-**Fork do Ultralytics já disponível em:** https://github.com/maxteel122343/ultralytics
+---
+
+## Repositório Ultralytics (referência obrigatória)
+
+Esta nova função deve ser implementada **usando o repositório Ultralytics YOLO**.
+
+- **Fork oficial do projeto:** https://github.com/maxteel122343/ultralytics  
+- **Repositório original:** https://github.com/ultralytics/ultralytics  
+- Documentação: https://docs.ultralytics.com/
+
+Todo o modelo de detecção, exportação (LiteRT / ONNX / TFLite) e exemplos de uso devem partir deste repositório.
 
 ---
 
@@ -47,7 +57,7 @@ Quando o usuário escolher **“Escanear Alimento”** e apontar a câmera:
 
 **Fluxo desejado:**
 ```
-Câmera → YOLO detecta itens (local ou edge) → Usuário toca em um item 
+Câmera → YOLO (Ultralytics) detecta itens (local ou edge) → Usuário toca em um item 
 → Recorta a região ou usa o label → IA (Cloudflare existente) gera pontos positivos/negativos 
 → Exibe cards verdes (positivos) e vermelhos (negativos) abaixo ou em modal
 ```
@@ -62,16 +72,16 @@ Você é um engenheiro sênior Android (Kotlin + Jetpack Compose) e especialista
 Contexto do projeto:
 - Repositório Antesdecomer (app de escaneamento de alimentos).
 - Já existe integração com Cloudflare Workers AI (ResNet-50 + Llama Vision + Llama texto).
-- Fork do Ultralytics YOLO está disponível em https://github.com/maxteel122343/ultralytics.
+- **REPOSITÓRIO ULTRALYTICS (obrigatório):** Use o fork https://github.com/maxteel122343/ultralytics (original: https://github.com/ultralytics/ultralytics) para toda a parte de detecção YOLO.
 - NÃO altere arquivos existentes de forma destrutiva. Crie novos arquivos / novos componentes / nova função.
 
 Tarefa:
-Implementar uma NOVA função de “Detecção Multi-Item em Tempo Real” no fluxo de “Escanear Alimento”.
+Implementar uma NOVA função de “Detecção Multi-Item em Tempo Real” no fluxo de “Escanear Alimento” usando o repositório Ultralytics.
 
 Requisitos funcionais:
 
 1. Detecção com Ultralytics YOLO
-   - Usar modelo YOLO (preferencialmente YOLO11n ou YOLO26n exportado para LiteRT/TFLite ou ONNX Runtime).
+   - Usar modelo YOLO (preferencialmente YOLO11n ou YOLO26n exportado para LiteRT/TFLite ou ONNX Runtime) a partir do repositório Ultralytics.
    - Rodar preferencialmente on-device para baixa latência e menor consumo de créditos.
    - Detectar múltiplos alimentos no frame da câmera (feijão, arroz, frango, peixe, salada, brócolis, etc.).
    - Desenhar bounding boxes + labels em português sobre o preview da câmera (CameraX).
@@ -106,7 +116,7 @@ Requisitos funcionais:
 
 5. Tecnologias recomendadas
    - CameraX para preview.
-   - Modelo YOLO exportado: `yolo export model=yolo11n.pt format=litert` ou ONNX.
+   - Modelo YOLO exportado a partir do repositório Ultralytics: `yolo export model=yolo11n.pt format=litert` ou ONNX.
    - LiteRT (antigo TFLite) ou ONNX Runtime para Android.
    - Compose Canvas ou Overlay para desenhar as caixas.
    - Reutilizar CloudflareAiClient para a parte generativa.
@@ -121,22 +131,23 @@ Exemplos de resultado esperado:
 - Prato com feijão → caixa “Feijão” → ao clicar: Positivos: Rico em ferro, Fibras, Proteína vegetal | Negativos: Alto sódio (se enlatado), Gases.
 - Peixe → Positivos: Rico em ômega-3, Proteína de alta qualidade | Negativos: Atenção a mercúrio, Pode ter alto teor de gordura dependendo do preparo.
 
-Mantenha o código limpo, seguindo a arquitetura atual (ViewModel + Repository + Cloudflare).
+Mantenha o código limpo, seguindo a arquitetura atual (ViewModel + Repository + Cloudflare) e sempre referenciando o repositório Ultralytics para a parte de detecção.
 ```
 
 ---
 
 ## Próximos passos sugeridos
 
-1. Exportar um modelo YOLO leve do seu fork:
+1. Clonar ou usar o fork do Ultralytics: https://github.com/maxteel122343/ultralytics
+2. Exportar um modelo YOLO leve:
    ```bash
    pip install ultralytics
    yolo export model=yolo11n.pt format=litert imgsz=640
    ```
-2. Colocar o `.tflite` em `app/src/main/assets/models/`.
-3. Implementar o detector on-device + overlay Compose.
-4. Conectar o toque no item à chamada existente da Cloudflare para gerar positivos/negativos.
-5. Testar com pratos reais (feijão, arroz, peixe, etc.).
+3. Colocar o `.tflite` em `app/src/main/assets/models/`.
+4. Implementar o detector on-device + overlay Compose.
+5. Conectar o toque no item à chamada existente da Cloudflare para gerar positivos/negativos.
+6. Testar com pratos reais (feijão, arroz, peixe, etc.).
 
 ---
 
